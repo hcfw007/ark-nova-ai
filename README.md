@@ -59,11 +59,30 @@ the fan-made card list by [Ender-Wiggin2019](https://github.com/Ender-Wiggin2019
 
 ```bash
 python tools/fetch_data.py     # downloads its card sources (pinned commit) to data/raw/ (git-ignored)
-python tools/build_cards.py    # writes data/cards.json and data/cards_base.json
+python tools/build_cards.py    # writes data/cards.json, data/cards_base.json, and data/action_variants.json
 ```
 
 `build_cards.py` also reads `data/overrides.json`, values taken from the printed cards that the text
 source lacks (building shapes, project slot sizes, a few sponsor effects).
+
+## Marine Worlds & 3–4 Player Support
+
+This fork extends the engine, bots, RL environment/encoder, and play layer with the **Marine Worlds**
+expansion and **3–4 player** games (while keeping the base 2-player game as the default):
+
+- **Engine** (`arknova/engine.py`): `new_game(n_players=3, seed=0, marine_worlds=True, action_variants=None, draft_actions=True)`
+  supports 2–4 players and full *Marine Worlds* rules: Small/Large Aquariums, Wave display flushing,
+  Mark tokens, Reef Dweller ripple triggers, 6 Special Search Universities, Reputation-15 & 6 new bonus
+  tiles, 32 Sea/MW animals, 16 sponsors (`265`–`280`), 7 projects (`133`–`139` including Management Plans),
+  6 new + 6 revised final scoring cards, and all 20 asymmetric action variants (with initial draft).
+- **Bots & Benchmarks** (`arknova/bot.py`, `tools/compare_bots.py`): `play_game(..., marine_worlds=True)` and
+  `python tools/compare_bots.py default default --players 3 --marine-worlds --seeds 6`.
+- **RL** (`arknova/rl/encode_multi.py`, `arknova/rl/env.py`): Version-4 fixed-width 2–4 player +
+  *Marine Worlds* observation encoder (`encode_multi`), selected automatically by
+  `SelfPlayEnv(..., n_players=3, marine_worlds=True)`. Base 2-player v3 encoding (`arknova/rl/encode.py`)
+  remains untouched for backward compatibility.
+- **Play layer** (`arknova/play/`): `Game(..., n_players=3, marine_worlds=True)` and `/api/new` accept
+  `n_players` (`2..4`) and `marine_worlds` (`bool`).
 
 ## Tests
 
