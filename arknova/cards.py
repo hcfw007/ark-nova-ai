@@ -3,30 +3,40 @@ import json
 from functools import lru_cache
 from pathlib import Path
 
+from . import tables as T
 from .tables import CONTINENTS
 
 DATA = Path(__file__).resolve().parent.parent / "data" / "cards.json"
 
 
 @lru_cache(maxsize=None)
-def all_cards():
-    """Base-game cards by id."""
+def _loaded_cards():
+    """All cards compiled in data/cards.json, indexed by id."""
     cards = json.loads(DATA.read_text())["cards"]
-    return {c["id"]: c for c in cards if c["base_game"]}
+    return {c["id"]: c for c in cards}
+
+
+@lru_cache(maxsize=None)
+def all_cards(marine_worlds=False):
+    """Cards by id: base-game only by default, or base + Marine Worlds when marine_worlds=True."""
+    loaded = _loaded_cards()
+    if marine_worlds:
+        return {cid: c for cid, c in loaded.items() if c["source"] in ("base", "marine_world")}
+    return {cid: c for cid, c in loaded.items() if c["base_game"]}
 
 
 def card(card_id):
-    return all_cards()[card_id]
+    return _loaded_cards()[card_id]
 
 
-def ids_of(card_type, **where):
-    return sorted(c["id"] for c in all_cards().values()
+def ids_of(card_type, marine_worlds=False, **where):
+    return sorted(c["id"] for c in all_cards(marine_worlds).values()
                   if c["type"] == card_type and all(c.get(k) == v for k, v in where.items()))
 
 
-def zoo_deck_ids():
+def zoo_deck_ids(marine_worlds=False):
     """Animals, sponsors and non-base conservation projects: the zoo card deck."""
-    return sorted(c["id"] for c in all_cards().values()
+    return sorted(c["id"] for c in all_cards(marine_worlds).values()
                   if c["type"] in ("animal", "sponsor")
                   or (c["type"] == "project" and c["category"] != "base"))
 
@@ -54,8 +64,9 @@ def is_large(card_id):
 
 
 def icons(player):
-    """Icon counts in a zoo: card tags (incl. rock/water requirements), partner zoos, universities."""
-    key = (tuple(player.zoo_cards), tuple(player.partner_zoos), tuple(player.universities))
+    """Icon counts in a zoo: card tags (incl. rock/water requirements), partner zoos, universities, aquariums."""
+    n_aquariums = player.zoo.count("aquarium")
+    key = (tuple(player.zoo_cards), tuple(player.partner_zoos), tuple(player.universities), n_aquariums)
     cached = getattr(player, "_icons", None)
     if cached is not None and cached[0] == key:
         return dict(cached[1])
@@ -73,10 +84,16 @@ def icons(player):
             n = enclosure.get(terrain)
             if isinstance(n, int) and n and terrain not in c.get("tags", []):
                 add(terrain, n)
+    if n_aquariums:
+        add("water", n_aquariums)
     for continent in player.partner_zoos:
         add(continent)
     for university in player.universities:
-        add("science", {"science2": 2, "science_rep": 1}.get(university, 0))
+        if university in T.UNI_CATEGORY:
+            add("science", 1)
+            add(T.UNI_CATEGORY[university], 1)
+        else:
+            add("science", {"science2": 2, "science_rep": 1}.get(university, 0))
     counts = {k: v for k, v in counts.items() if v}
     player._icons = (key, counts)
     return dict(counts)
@@ -96,16 +113,22 @@ def unmet_requirements(player, card_id):
     unmet = 0
     for need, n in needs.items():
         if need in ("animalsII", "sponsorsII"):
-            ok = need[:-2] in player.upgraded
+            unmet += 0 if need[:-2] in player.upgraded else 1
         elif need == "Partner Zoo":
             continents = animal_continents(card_id)
             owned = [z for z in player.partner_zoos if z in continents] if continents else player.partner_zoos
-            ok = len(owned) >= (1 if continents else n)
+            need_n = 1 if continents else n
+            unmet += max(0, need_n - len(owned))
         elif need == "reputation":
-            ok = player.reputation >= c["min_reputation"]
+            unmet += 0 if player.reputation >= c["min_reputation"] else 1
+        elif need == "reputation_3":
+            unmet += 0 if player.reputation >= 3 else 1
         elif need == "appeal":
-            ok = player.appeal <= c["max_appeal"]
+            unmet += 0 if player.appeal <= c["max_appeal"] else 1
+        elif need == "kiosk":
+            unmet += max(0, n - player.zoo.count("kiosk"))
+        elif need == "university":
+            unmet += max(0, n - len(player.universities))
         else:
-            ok = have.get(need, 0) >= n
-        unmet += 0 if ok else 1
+            unmet += max(0, n - have.get(need, 0))
     return unmet

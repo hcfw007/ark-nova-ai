@@ -58,6 +58,24 @@
     },
     "253": {
       "immediate": "Place this unique building (4 spaces)."
+    },
+    "267": {
+      "immediate": "Gain {Appeal-1} / {Appeal-3} / {Appeal-5} for 1 / 4 / 7 kiosks and pavilions in your zoo."
+    },
+    "268": {
+      "immediate": "Gain {Money-2} / {Money-5} / {Money-10} for 1 / 3 / 5 Europe icons in your zoo."
+    },
+    "272": {
+      "immediate": "Build a 3-space standard enclosure for free."
+    },
+    "274": {
+      "immediate": "Place this unique building (1 space)."
+    },
+    "276": {
+      "immediate": "Build 1 pavilion for free. Gain {Appeal-1} for each pavilion in your zoo."
+    },
+    "280": {
+      "endgame": "If your zoo map is completely covered, gain {Appeal-5} ."
     }
   },
   "sponsor_building": {
@@ -174,6 +192,37 @@
       ],
       "min_border": 2,
       "needs_adjacency": false
+    },
+    "271": {
+      "shape": [
+        [0, 1],
+        [0, 0],
+        [1, -1],
+        [2, -1],
+        [3, -2]
+      ]
+    },
+    "274": {
+      "shape": [
+        [0, 0]
+      ]
+    },
+    "278": {
+      "shape": [
+        [-2, 0],
+        [-1, 0],
+        [-1, 1],
+        [0, -1],
+        [0, 0],
+        [1, -2]
+      ]
+    },
+    "279": {
+      "shape": [
+        [0, 0],
+        [1, 0]
+      ],
+      "on_water": true
     }
   },
   "sponsor_conditions": {
@@ -183,7 +232,8 @@
       "258": 25,
       "259": 25,
       "260": 25,
-      "264": 25
+      "264": 25,
+      "267": 25
     },
     "min_reputation": {
       "227": 6,
@@ -191,7 +241,9 @@
       "243": 3,
       "244": 3,
       "245": 3,
-      "263": 6
+      "263": 6,
+      "275": 6,
+      "278": 6
     }
   },
   "release_projects": {
@@ -229,6 +281,204 @@
     },
     "256": {
       "appeal": 4
+    },
+    "266": {
+      "wave": true
+    },
+    "270": {
+      "wave": true
+    },
+    "277": {
+      "wave": true
+    },
+    "278": {
+      "reputation": 1,
+      "conservation": 2,
+      "appeal": 4
+    },
+    "279": {
+      "wave": true
     }
-  }
+  },
+  "extra_abilities": {
+    "534": [
+      {
+        "keyword": "INVENTIVE",
+        "name": "Inventive",
+        "value": null,
+        "text": "Gain {XToken} -token."
+      }
+    ],
+    "537": [
+      {
+        "keyword": "CLEVER",
+        "name": "Clever",
+        "value": 1,
+        "text": "After finishing you may place any Action card on {Slot-1} ."
+      }
+    ],
+    "538": [
+      {
+        "keyword": "INVENTIVE",
+        "name": "Inventive",
+        "value": null,
+        "text": "Gain {XToken} -token."
+      }
+    ],
+    "540": [
+      {
+        "keyword": "INVENTIVE",
+        "name": "Inventive",
+        "value": null,
+        "text": "Gain {XToken} -token."
+      }
+    ],
+    "555": [
+      {
+        "keyword": "SPRINT",
+        "name": "Sprint",
+        "value": 1,
+        "text": "Draw 1 card(s) from the deck."
+      }
+    ]
+  },
+  "extra_cards": [
+    {
+      "id": "133",
+      "type": "project",
+      "name": "Sea Animals",
+      "source": "marine_world",
+      "base_game": false,
+      "wave": false,
+      "category": "base",
+      "icon": "seaAnimal",
+      "slots": [
+        {
+          "position": 1,
+          "required": 5,
+          "rewards": [{"reward": "conservation", "amount": 5, "requirement": "seaAnimal"}]
+        },
+        {
+          "position": 2,
+          "required": 4,
+          "rewards": [{"reward": "conservation", "amount": 4, "requirement": "seaAnimal"}]
+        },
+        {
+          "position": 3,
+          "required": 2,
+          "rewards": [{"reward": "conservation", "amount": 2, "requirement": "seaAnimal"}]
+        }
+      ],
+      "place_bonuses": [],
+      "text": "Requires sea animal icons in your zoo."
+    },
+    {
+      "id": "134",
+      "type": "project",
+      "name": "Predator Management Plan",
+      "source": "marine_world",
+      "base_game": false,
+      "wave": false,
+      "category": "management",
+      "icon": "predator",
+      "play_effect": "hunter_x",
+      "slots": [
+        {"position": 1, "required": 2, "rewards": [{"reward": "conservation", "amount": 2}], "slot_effect": "hunter_x"},
+        {"position": 2, "required": 2, "rewards": [{"reward": "conservation", "amount": 2}], "slot_effect": "rep_per_2_science"},
+        {"position": 3, "required": 2, "rewards": [{"reward": "conservation", "amount": 2}], "slot_effect": "search_icon"}
+      ],
+      "place_bonuses": [],
+      "text": "Requires 2 predator icons."
+    },
+    {
+      "id": "135",
+      "type": "project",
+      "name": "Bird Management Plan",
+      "source": "marine_world",
+      "base_game": false,
+      "wave": false,
+      "category": "management",
+      "icon": "bird",
+      "play_effect": "posturing_1",
+      "slots": [
+        {"position": 1, "required": 2, "rewards": [{"reward": "conservation", "amount": 2}], "slot_effect": "posturing_1"},
+        {"position": 2, "required": 2, "rewards": [{"reward": "conservation", "amount": 2}], "slot_effect": "rep_per_2_science"},
+        {"position": 3, "required": 2, "rewards": [{"reward": "conservation", "amount": 2}], "slot_effect": "search_icon"}
+      ],
+      "place_bonuses": [],
+      "text": "Requires 2 bird icons."
+    },
+    {
+      "id": "136",
+      "type": "project",
+      "name": "Reptile Management Plan",
+      "source": "marine_world",
+      "base_game": false,
+      "wave": false,
+      "category": "management",
+      "icon": "reptile",
+      "play_effect": "sun_bathing_2",
+      "slots": [
+        {"position": 1, "required": 2, "rewards": [{"reward": "conservation", "amount": 2}], "slot_effect": "sun_bathing_2"},
+        {"position": 2, "required": 2, "rewards": [{"reward": "conservation", "amount": 2}], "slot_effect": "rep_per_2_science"},
+        {"position": 3, "required": 2, "rewards": [{"reward": "conservation", "amount": 2}], "slot_effect": "search_icon"}
+      ],
+      "place_bonuses": [],
+      "text": "Requires 2 reptile icons."
+    },
+    {
+      "id": "137",
+      "type": "project",
+      "name": "Herbivore Management Plan",
+      "source": "marine_world",
+      "base_game": false,
+      "wave": false,
+      "category": "management",
+      "icon": "herbivore",
+      "play_effect": "digging_2",
+      "slots": [
+        {"position": 1, "required": 2, "rewards": [{"reward": "conservation", "amount": 2}], "slot_effect": "digging_2"},
+        {"position": 2, "required": 2, "rewards": [{"reward": "conservation", "amount": 2}], "slot_effect": "rep_per_2_science"},
+        {"position": 3, "required": 2, "rewards": [{"reward": "conservation", "amount": 2}], "slot_effect": "search_icon"}
+      ],
+      "place_bonuses": [],
+      "text": "Requires 2 herbivore icons."
+    },
+    {
+      "id": "138",
+      "type": "project",
+      "name": "Sea Animal Management Plan",
+      "source": "marine_world",
+      "base_game": false,
+      "wave": false,
+      "category": "management",
+      "icon": "seaAnimal",
+      "play_effect": "reputation_1",
+      "slots": [
+        {"position": 1, "required": 2, "rewards": [{"reward": "conservation", "amount": 2}], "slot_effect": "reef_all"},
+        {"position": 2, "required": 2, "rewards": [{"reward": "conservation", "amount": 2}], "slot_effect": "rep_per_2_science"},
+        {"position": 3, "required": 2, "rewards": [{"reward": "conservation", "amount": 2}], "slot_effect": "search_icon"}
+      ],
+      "place_bonuses": [],
+      "text": "Requires 2 sea animal icons."
+    },
+    {
+      "id": "139",
+      "type": "project",
+      "name": "Primate Management Plan",
+      "source": "marine_world",
+      "base_game": false,
+      "wave": false,
+      "category": "management",
+      "icon": "primate",
+      "play_effect": "clever",
+      "slots": [
+        {"position": 1, "required": 2, "rewards": [{"reward": "conservation", "amount": 2}], "slot_effect": "clever"},
+        {"position": 2, "required": 2, "rewards": [{"reward": "conservation", "amount": 2}], "slot_effect": "rep_per_2_science"},
+        {"position": 3, "required": 2, "rewards": [{"reward": "conservation", "amount": 2}], "slot_effect": "search_icon"}
+      ],
+      "place_bonuses": [],
+      "text": "Requires 2 primate icons."
+    }
+  ]
 }

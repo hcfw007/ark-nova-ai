@@ -3,7 +3,14 @@
 ACTIONS = ["animals", "build", "cards", "association", "sponsors"]
 CONTINENTS = ["africa", "americas", "asia", "australia", "europe"]
 UNIVERSITIES = ["hand", "science2", "science_rep"]  # hand limit 5 +1 rep | 2 science | 1 science +2 rep
+SPECIAL_UNIVERSITIES = ["uni_bird", "uni_herbivore", "uni_predator", "uni_primate", "uni_reptile", "uni_seaAnimal"]
+UNI_CATEGORY = {f"uni_{c}": c for c in ["bird", "herbivore", "predator", "primate", "reptile", "seaAnimal"]}
 ANIMAL_CATEGORIES = ["bird", "herbivore", "predator", "primate", "reptile", "bear", "pet"]
+MW_ANIMAL_CATEGORIES = ANIMAL_CATEGORIES + ["seaAnimal"]
+
+
+def animal_categories(marine_worlds=False):
+    return MW_ANIMAL_CATEGORIES if marine_worlds else ANIMAL_CATEGORIES
 
 START_MONEY = 25
 MAX_XTOKENS = 5
@@ -99,6 +106,20 @@ BONUS_TILES = {
     "multiplier": [("multiplier", 1)],
     "sponsor": [("sponsor_for_money", 1)],
 }
+
+# Marine Worlds replaces immediate "sponsor" with a saveable gray tile and adds 6 new bonus tiles.
+MW_BONUS_TILES = {
+    **{k: v for k, v in BONUS_TILES.items() if k != "sponsor"},
+    "sponsor_money_saved": [("saved_bonus", "sponsor_money_saved")],
+    "ignore3": [("saved_bonus", "ignore3")],
+    "wild_base_icon": [("saved_bonus", "wild_base_icon")],
+    "overtime": [("saved_bonus", "overtime")],
+    "snap_hand_limit": [("snap_hand_limit", 1)],
+    "adapt3": [("adapt", 3)],
+    "posturing3": [("posturing", 3)],
+}
+
+ALL_BONUS_TILES = {**BONUS_TILES, **MW_BONUS_TILES}
 
 # Placement bonuses printed on map spaces.
 PLACEMENT_BONUS = {

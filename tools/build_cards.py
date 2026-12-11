@@ -138,7 +138,11 @@ def load_keywords(enums):
 def load_array(rel, const, enums):
     src = (RAW / rel).read_text()
     m = re.search(r"export const %s\b[^=]*=\s*" % const, src)
-    p = Parser(tokenize(src[m.end() :]), enums)
+    tail = src[m.end() :]
+    end = tail.find("\n];")
+    if end != -1:
+        tail = tail[: end + 2]
+    p = Parser(tokenize(tail), enums)
     return p.value()
 
 
@@ -194,6 +198,7 @@ def build_animal(card, keywords, loc):
     out["latin_name"] = card.get("latinName")
     out["cost"] = card["price"]
     out["size"] = card["size"]
+    out["wave"] = bool(card.get("wave", False))
     out["enclosure"] = {
         "standard_size": card["size"] if card.get("canBeInStandardEnclosure", True) else None,
         "rock": card.get("rock", 0),
@@ -203,6 +208,9 @@ def build_animal(card, keywords, loc):
         ],
     }
     out.update(tag_fields(card))
+    if "reputation_3" in out["requirements"]:
+        out["requirements"] = ["reputation" if r == "reputation_3" else r for r in out["requirements"]]
+        out["min_reputation"] = 3
     out["abilities"] = [build_ability(a, keywords, loc) for a in card.get("abilities", [])]
     if card.get("reefDwellerEffect"):
         out["reef_dweller_abilities"] = [
@@ -229,6 +237,7 @@ def build_sponsor(card, loc):
     out = common(card, "sponsor")
     out["level"] = card["strength"]
     out["human"] = card.get("type") == "HUMAN"
+    out["wave"] = bool(card.get("wave", False))
     out["enclosure"] = {"rock": card.get("rock", 0), "water": card.get("water", 0)}
     out.update(tag_fields(card))
     # Effects flagged display:false upstream are printed as icons only. Their
@@ -259,6 +268,7 @@ def build_project(card, loc):
     out = common(card, "project")
     out["category"] = card["type"].lower()
     out["icon"] = card["tag"]
+    out["wave"] = bool(card.get("wave", False))
     out["slots"] = [
         {
             "position": s["position"],
@@ -317,12 +327,23 @@ def _timing_case(name, existing):
 def apply_overrides(cards):
     """Apply data/overrides.json: values read from the card images that the text source lacks."""
     ov = json.loads((ROOT / "data" / "overrides.json").read_text())
+    if ov.get("extra_cards"):
+        cards.extend(ov["extra_cards"])
+        cards.sort(key=lambda c: c["id"])
     by_id = {c["id"]: c for c in cards}
 
     def target(cid):
         if cid not in by_id:
             sys.exit("overrides.json names unknown card id %s" % cid)
         return by_id[cid]
+
+    for cid, abilities in _items(ov.get("extra_abilities", {})):
+        card = target(cid)
+        existing = {a["keyword"] for a in card.get("abilities", [])}
+        for ab in abilities:
+            if ab["keyword"] not in existing:
+                card.setdefault("abilities", []).append(dict(ab))
+                existing.add(ab["keyword"])
 
     for cid, timings in _items(ov.get("sponsor_effect_text", {})):
         card = target(cid)
@@ -345,6 +366,7 @@ def apply_overrides(cards):
             "water": enc["water"] if isinstance(enc.get("water"), int) else 0,
             "min_border": spec.get("min_border", 0),
             "needs_adjacency": spec.get("needs_adjacency", True),
+            "on_water": bool(spec.get("on_water", False)),
         }
 
     conditions = ov.get("sponsor_conditions", {})
@@ -373,6 +395,23 @@ def apply_overrides(cards):
             node[leaf] = value
 
 
+def build_action_variants(enums, loc):
+    """Build the 20 asymmetric Marine Worlds Action Card variants from ActionCardDescriptions.ts."""
+    descs = load_array("src/data/ActionCardDescriptions.ts", "ACTION_CARD_DESCRIPTIONS", enums)
+    out = []
+    for entry in descs:
+        out.append({
+            "id": entry["id"],
+            "category": entry["category"],
+            "variant": entry["variant"],
+            "name": clean_text(loc.get(entry["nameKey"]) or entry["nameKey"]),
+            "level1_text": [clean_text(loc.get(k)) for k in entry.get("level1Keys", []) if loc.get(k)],
+            "level2_text": [clean_text(loc.get(k)) for k in entry.get("level2Keys", []) if loc.get(k)],
+        })
+    out.sort(key=lambda x: (x["category"], x["variant"]))
+    return out
+
+
 def main():
     enums = load_enums()
     keywords = load_keywords(enums)
@@ -391,11 +430,13 @@ def main():
         sys.exit("duplicate ids: %s" % dupes)
 
     base = [c for c in cards if c["base_game"]]
+    mw = [c for c in cards if c["source"] == "marine_world"]
     doc = {
         "source": "https://github.com/Ender-Wiggin2019/Next-Ark-Nova-Cards (src/data, src/types, public/locales/en)",
         "counts": {
             "all": dict(Counter(c["type"] for c in cards)),
             "base_game": dict(Counter(c["type"] for c in base)),
+            "marine_world": dict(Counter(c["type"] for c in mw)),
         },
         "cards": cards,
     }
@@ -403,8 +444,14 @@ def main():
     (ROOT / "data" / "cards_base.json").write_text(
         json.dumps(base, indent=1, ensure_ascii=False) + "\n"
     )
-    print("all      ", doc["counts"]["all"])
-    print("base game", doc["counts"]["base_game"])
+    variants = build_action_variants(enums, loc)
+    (ROOT / "data" / "action_variants.json").write_text(
+        json.dumps(variants, indent=1, ensure_ascii=False) + "\n"
+    )
+    print("all         ", doc["counts"]["all"])
+    print("base game   ", doc["counts"]["base_game"])
+    print("marine world", doc["counts"]["marine_world"])
+    print("variants    ", len(variants))
     if loc.missing:
         print("missing locale keys (%d):" % len(loc.missing), sorted(set(loc.missing))[:40])
 

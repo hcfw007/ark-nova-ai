@@ -7,6 +7,7 @@ __pycache__/
 # Game content: not distributed with this code (see README, "Card data")
 data/cards.json
 data/cards_base.json
+data/action_variants.json
 data/raw/
 web/src/i18n/zh-CN/cards.json
 
