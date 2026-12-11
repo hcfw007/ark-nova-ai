@@ -6,19 +6,20 @@ through `effects.score`, and never more than MAX_POINTS per card.
 Importing this module registers the cards (`arknova/__init__.py` does).
 """
 from . import cards, effects as E, mapinfo, tables as T
+from .hexmap import orientations
 
 MAX_POINTS = 4
 
 
-def threshold_points(card_id, count):
+def threshold_points(card_id, count, marine_worlds=False):
     """Conservation points for `count` on a threshold card.
 
-    The card's `scoring` list is `{"threshold": t, "conservation": c}` entries. The
-    result is the `conservation` of the highest threshold that `count` reaches, or 0
-    when `count` is below the first threshold.
+    When `marine_worlds=True`, uses the card's `scoring_marine_worlds_revision` table if present.
     """
+    c = cards.card(card_id)
+    tiers = c.get("scoring_marine_worlds_revision", c["scoring"]) if marine_worlds else c["scoring"]
     points = 0
-    for tier in sorted(cards.card(card_id)["scoring"], key=lambda t: t["threshold"]):
+    for tier in sorted(tiers, key=lambda t: t["threshold"]):
         if count >= tier["threshold"]:
             points = tier["conservation"]
     return min(points, MAX_POINTS)
@@ -30,7 +31,7 @@ def _award(state, p, points):
 
 
 def _threshold(state, p, card_id, count):
-    _award(state, p, threshold_points(card_id, count))
+    _award(state, p, threshold_points(card_id, count, marine_worlds=state.marine_worlds))
 
 
 @E.register(E.ENDGAME, "001")
@@ -93,7 +94,8 @@ def diverse_species_zoo(state, p):
     right = state.players[(p - 1) % state.n]
     mine = cards.icons(player)
     theirs = cards.icons(right)
-    more = sum(1 for cat in T.ANIMAL_CATEGORIES if mine.get(cat, 0) > theirs.get(cat, 0))
+    cats = T.animal_categories(state.marine_worlds)
+    more = sum(1 for cat in cats if mine.get(cat, 0) > theirs.get(cat, 0))
     _award(state, p, min(more, MAX_POINTS))
 
 
@@ -105,3 +107,51 @@ def climbing_park(state, p):
 @E.register(E.ENDGAME, "011")
 def aquatic_park(state, p):
     _threshold(state, p, "011", cards.icons(state.players[p]).get("water", 0))
+
+
+# ---- Marine Worlds final scoring cards 012..017 ----------------------------
+
+@E.register(E.ENDGAME, "012")
+def designer_zoo(state, p):
+    shapes = {min(orientations(b.cells)) for b in state.players[p].zoo.buildings if b.cells}
+    _threshold(state, p, "012", len(shapes))
+
+
+@E.register(E.ENDGAME, "013")
+def specialized_habitat_zoo(state, p):
+    player = state.players[p]
+    have = cards.icons(player)
+    eligible = [c for c in T.CONTINENTS if c not in player.supported_base_icons]
+    best = max((have.get(c, 0) for c in eligible), default=0)
+    _threshold(state, p, "013", best)
+
+
+@E.register(E.ENDGAME, "014")
+def specialized_species_zoo(state, p):
+    player = state.players[p]
+    have = cards.icons(player)
+    eligible = [c for c in T.animal_categories(state.marine_worlds) if c not in player.supported_base_icons]
+    best = max((have.get(c, 0) for c in eligible), default=0)
+    _threshold(state, p, "014", best)
+
+
+@E.register(E.ENDGAME, "015")
+def catered_picnic_areas(state, p):
+    zoo = state.players[p].zoo
+    _threshold(state, p, "015", min(zoo.count("kiosk"), zoo.count("pavilion")))
+
+
+@E.register(E.ENDGAME, "016")
+def accessible_zoo(state, p):
+    conds = sum(len(cards.card(cid).get("requirements", [])) for cid in state.players[p].zoo_cards)
+    _threshold(state, p, "016", conds)
+
+
+@E.register(E.ENDGAME, "017")
+def international_zoo(state, p):
+    player = state.players[p]
+    right = state.players[(p - 1) % state.n]
+    mine = cards.icons(player)
+    theirs = cards.icons(right)
+    more = sum(1 for c in T.CONTINENTS if mine.get(c, 0) + player.partner_zoos.count(c) > theirs.get(c, 0))
+    _award(state, p, min(more, MAX_POINTS))

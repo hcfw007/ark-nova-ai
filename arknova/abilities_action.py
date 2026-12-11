@@ -20,6 +20,51 @@ def clever(state, p, card_id, value):
     after_finishing(state, "clever", p)
 
 
+@ability("MARK")
+def mark_animal(state, p, card_id, value):
+    after_finishing(state, "ab_mark", p, optional=False)
+
+
+def _mark_options(state, frame):
+    from . import cards
+    opts = [Option(("mark", i), f"Mark {cards.card(c)['name']} (folder {i + 1})")
+            for i, c in enumerate(state.display)
+            if c is not None and cards.card(c)["type"] == "animal" and c not in state.display_marks]
+    if frame.data.get("optional") or not opts:
+        opts.append(effects.SKIP)
+    return opts
+
+
+def _mark_apply(state, frame, option):
+    pop(state, frame)
+    if option.key[0] == "mark":
+        cid = state.display[option.key[1]]
+        if cid is not None:
+            state.display_marks[cid] = frame.player
+
+
+@ability("EXTRA_SHIFT")
+def extra_shift(state, p, card_id, value):
+    if any(cnt > 0 for cnt in state.players[p].workers_out.values()):
+        push(state, "ab_extra_shift", p)
+
+
+def _extra_shift_options(state, frame):
+    opts = [Option(("return_worker", task), f"Return 1 worker from {task}")
+            for task, cnt in sorted(state.players[frame.player].workers_out.items()) if cnt > 0]
+    return opts + [effects.SKIP]
+
+
+def _extra_shift_apply(state, frame, option):
+    pop(state, frame)
+    if option.key[0] == "return_worker":
+        task = option.key[1]
+        wo = state.players[frame.player].workers_out
+        wo[task] -= 1
+        if wo[task] <= 0:
+            wo.pop(task, None)
+
+
 def _boost(action):
     def boost(state, p, card_id, value):
         after_finishing(state, "ab_boost", p, action=action)
@@ -197,6 +242,8 @@ def _hypnosis_pick_apply(state, frame, option):
 
 
 register_choice("ab_boost", _boost_options, _boost_apply)
+register_choice("ab_mark", _mark_options, _mark_apply)
+register_choice("ab_extra_shift", _extra_shift_options, _extra_shift_apply)
 register_choice("ab_pilfer_pick", _pick_options, _pilfer_pick_apply)
 register_choice("ab_pilfer", _pilfer_options, _pilfer_apply)
 register_choice("ab_hypnosis_pick", _pick_options, _hypnosis_pick_apply)

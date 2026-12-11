@@ -109,15 +109,24 @@ def animal_cost_reduction(player, card_id):
     return reduction
 
 
-def requirements_ok(player, card_id, state=None):
-    """Play conditions met, allowing Waza Large Animal Program to ignore one for a large animal and,
-    with `state`, any map rule that lets a condition be ignored (Map 6 research institute)."""
-    unmet = cards.unmet_requirements(player, card_id)
-    if unmet == 0:
-        return True
+def condition_allowance(player, card_id, state=None):
+    """Base condition allowance from sponsors and map rules (excluding one-shot Camouflage/Ignore/Bonus)."""
     allowance = 1 if has(player, WAZA_LARGE) and cards.is_large(card_id) else 0
     if state is not None:
         allowance += sum(hook(state, player, card_id) for hook in E.CONDITION_ALLOWANCE)
+    return allowance
+
+
+def requirements_ok(player, card_id, state=None, extra_allowance=0):
+    """Play conditions met, allowing Waza Large Animal Program, map rules, Camouflage, and extra_allowance."""
+    unmet = cards.unmet_requirements(player, card_id)
+    if unmet == 0:
+        return True
+    allowance = condition_allowance(player, card_id, state) + extra_allowance
+    if state is not None and state.turn.get("camouflage", 0) > 0:
+        allowance += 1
+    if "ignore3" in player.saved_bonuses:
+        allowance += 3
     return unmet <= allowance
 
 
@@ -178,7 +187,7 @@ def _diversity_immediate(state, p):
 def _archaeologist(state, p, building):
     """Each border-space placement bonus covered by the building is gained once more."""
     player = state.players[p]
-    if not has(player, ARCHAEOLOGIST):
+    if not has(player, ARCHAEOLOGIST) or "280" in player.zoo_cards:
         return
     mapdef = player.zoo.mapdef
     for c in sorted(building.cells):
