@@ -7,16 +7,20 @@ an upgrade gained midway (a partner zoo or university bonus) does not change the
 Release into the Wild projects: supporting a slot releases one animal from the zoo (icon of the
 project, size within the slot's limits). Option keys carry the animal as a fifth element:
 ("release", project, position, token, animal), ("play_release", card, ...), ("play_release_display",
-index, ...). A base project slot reached with a Breeding token carries "token:<card id>" there.
+index, ...). A base project slot reached with a Breeding token carries "token:<card id>" there,
+or "bonus:wild_base_icon" for the Marine Worlds wild base-project bonus tile.
 """
-from .. import cards, effects as E
+import math
+
+from .. import abilities, abilities_basic as AB, cards, effects as E
 from .. import sponsor_rules as SR
 from .. import tables as T
 from . import animals
 from ..state import Option, pop, push, register_action, register_choice
 
-PLAYABLE_CATEGORIES = ("base", "normal", "breed", "release")  # base: gained through Assertion or Dominance
-SUPPORTABLE_CATEGORIES = ("base", "normal", "breed", "release")
+PLAYABLE_CATEGORIES = ("base", "normal", "breed", "release", "management")
+SUPPORTABLE_CATEGORIES = ("base", "normal", "breed", "release", "management")
+BONUS_WILD_FLAG = "bonus:wild_base_icon"
 
 
 def _workers_needed(player, task):
@@ -33,9 +37,9 @@ def _workers_needed(player, task):
 
 # ---- projects ---------------------------------------------------------------
 
-def _count(player, icon):
+def _count(player, icon, marine_worlds=False):
     if icon == "all-animals":
-        return len(set(T.ANIMAL_CATEGORIES) & set(cards.icons(player)))
+        return len(set(T.animal_categories(marine_worlds)) & set(cards.icons(player)))
     if icon == "all-continents":
         return len(set(T.CONTINENTS) & set(cards.icons(player)))
     if icon in ("animal-size-2", "animal-size-4"):
@@ -54,21 +58,23 @@ def _breed_ok(player, icon):
     return False
 
 
-def _slot_extras(player, project, slot):
+def _slot_extras(player, project, slot, marine_worlds=False):
     """The ways the player can fill this slot, as the optional fifth key element: None (conditions
-    met), an animal to release, or "token:<id>" (a Breeding token supplies the missing icon).
-    Empty when the slot is out of reach."""
+    met), an animal to release, "token:<id>" (Breeding token), or "bonus:wild_base_icon"."""
     category = project["category"]
     if category == "release":
         return SR.releasable(player, project, slot)
     if category == "breed":
         return [None] if _breed_ok(player, project["icon"]) else []
-    if category in ("base", "normal") and slot["required"] is not None:
-        count = _count(player, project["icon"])
+    if category in ("base", "normal", "management") and slot["required"] is not None:
+        count = _count(player, project["icon"], marine_worlds)
         if count >= slot["required"]:
             return [None]
         if category == "base" and count + 1 >= slot["required"]:
-            return [SR.TOKEN_FLAG + cid for cid in SR.breeding_cards(player)]
+            extras = [SR.TOKEN_FLAG + cid for cid in SR.breeding_cards(player)]
+            if "wild_base_icon" in player.saved_bonuses:
+                extras.append(BONUS_WILD_FLAG)
+            return extras
     return []
 
 
@@ -83,13 +89,15 @@ def _support_choices(state, p, project_id):
         return []
     tokens = [i for i, on_map in enumerate(player.tokens) if on_map]
     return [(slot["position"], i, extra) for slot in project["slots"] if slot["position"] not in taken
-            for extra in _slot_extras(player, project, slot) for i in tokens]
+            for extra in _slot_extras(player, project, slot, state.marine_worlds) for i in tokens]
 
 
 def _extra_text(extra):
     """The part of a support option's label that tells options on the same slot apart."""
     if extra is None:
         return ""
+    if extra == BONUS_WILD_FLAG:
+        return ", using wild base-project tile"
     if isinstance(extra, str) and extra.startswith("token:"):
         return f", using a token from {cards.card(extra[6:])['name']}"
     return f", release {cards.card(extra)['name']}"
@@ -132,28 +140,55 @@ def _project_options(state, p, side2):
 
 # ---- tasks ------------------------------------------------------------------
 
-def _task_options(state, p, remaining, used, side2):
+def _raw_task_options(state, p, task, side2, variant):
+    if task == "reputation":
+        return [Option(("reputation",), f"Reputation +{T.TASK_REPUTATION_GAIN}")]
+    if task == "partner_zoo":
+        pz_supply = variant == 1
+        return [Option(("partner_zoo", c), f"Partner zoo: {c}") for c in T.CONTINENTS
+                if E.can_take_partner_zoo(state, p, c, from_supply=pz_supply)]
+    if task == "university":
+        uni_supply = variant == 1 and side2
+        return [Option(("university", u), f"University: {u}")
+                for u in E.available_universities(state, p, from_supply=uni_supply)]
+    opts = _project_options(state, p, side2)
+    if variant == 2 and not side2 and state.players[p].workers < T.MAX_WORKERS:
+        opts.append(Option(("hire_worker",), "Hire Association: hire 1 association worker"))
+    return opts
+
+
+def _task_options(state, p, remaining, used, side2, variant=0):
     """All options for starting a task now (donation and done are handled by the frame)."""
     player = state.players[p]
     options = []
+    if variant == 4 and not side2 and not used and remaining >= 5:
+        options.append(Option(("self_clever",), "Self-clever Association: move to slot 1 and take another action"))
     for task in T.TASK_VALUE:
-        if task in used or SR.task_value(player, task) > remaining or _workers_needed(player, task) is None:
+        if task in used:
             continue
-        if task == "reputation":
-            options.append(Option(("reputation",), f"Reputation +{T.TASK_REPUTATION_GAIN}"))
-        elif task == "partner_zoo":
-            options += [Option(("partner_zoo", c), f"Partner zoo: {c}") for c in T.CONTINENTS
-                        if E.can_take_partner_zoo(state, p, c)]
-        elif task == "university":
-            options += [Option(("university", u), f"University: {u}") for u in T.UNIVERSITIES
-                        if E.can_take_university(state, p, u)]
-        else:
-            options += _project_options(state, p, side2)
+        need = _workers_needed(player, task)
+        if need is None:
+            continue
+        base_val = SR.task_value(player, task)
+        if base_val <= remaining:
+            raw = _raw_task_options(state, p, task, side2, variant)
+            options += raw
+            # Association Variant 2 II: may also spend +1 extra worker on an already-affordable task
+            # to preserve 2 strength for a second task.
+            if variant == 2 and side2 and base_val >= 2 and player.active_workers >= need + 1 and raw:
+                for o in raw:
+                    options.append(Option(("ew", 1) + o.key, f"{o.label} (+1 extra worker, -2 strength)"))
+        elif variant == 2 and side2:
+            extra_w = math.ceil((base_val - remaining) / 2)
+            if player.active_workers >= need + extra_w:
+                for o in _raw_task_options(state, p, task, side2, variant):
+                    options.append(Option(("ew", extra_w) + o.key,
+                                          f"{o.label} (+{extra_w} extra worker, -{2 * extra_w} strength)"))
     return options
 
 
 PROJECT_KEYS = ("support", "play_project", "play_project_display",
-                "release", "play_release", "play_release_display")
+                "release", "play_release", "play_release_display", "hire_worker")
 
 
 def _task_of(key):
@@ -166,32 +201,82 @@ def _donation_cost(state):
     return costs[state.donations] if state.donations < len(costs) else T.DONATION_FINAL_COST
 
 
+def _donation_cost_for(state, p, x_discount=False):
+    player = state.players[p]
+    cost = _donation_cost(state)
+    if "273" in player.zoo_cards:  # Publications
+        cost -= cards.icons(player).get("science", 0)
+    if x_discount:  # Association Variant 3 II
+        cost -= player.xtokens
+    return max(0, cost)
+
+
 def _can_donate(state, p, d):
-    return d["side2"] and d["used"] and not d["donated"] and state.players[p].money >= _donation_cost(state)
+    if not (d["side2"] and d["used"] and not d["donated"]):
+        return False
+    x_disc = d.get("variant") == 3 and d["side2"]
+    return state.players[p].money >= _donation_cost_for(state, p, x_discount=x_disc)
+
+
+def _can_card_instead_of_donate(state, p, d):
+    return d.get("variant") == 4 and d["side2"] and bool(d["used"]) and not d["donated"]
 
 
 def _anything_possible(state, p, d):
-    return bool(_task_options(state, p, d["remaining"], d["used"], d["side2"])) or _can_donate(state, p, d)
+    return (bool(_task_options(state, p, d["remaining"], d["used"], d["side2"], d.get("variant", 0)))
+            or _can_donate(state, p, d) or _can_card_instead_of_donate(state, p, d))
 
 
 def feasible(state, p, strength):
-    return bool(_task_options(state, p, strength, [], E.is_upgraded(state, p, "association")))
+    side2 = E.is_upgraded(state, p, "association")
+    v = E.action_variant(state, p, "association")
+    return bool(_task_options(state, p, strength, [], side2, v))
 
 
 def start(state, p, strength):
+    side2 = E.is_upgraded(state, p, "association")
+    v = E.action_variant(state, p, "association")
     push(state, "act_association", p, strength=strength, remaining=strength, used=[], donated=False,
-         side2=E.is_upgraded(state, p, "association"))
+         side2=side2, variant=v)
 
 
 def _options(state, frame):
     d = frame.data
     p = frame.player
-    options = _task_options(state, p, d["remaining"], d["used"], d["side2"])
+    options = _task_options(state, p, d["remaining"], d["used"], d["side2"], d.get("variant", 0))
     if _can_donate(state, p, d):
-        options.append(Option(("donate",), f"Donate {_donation_cost(state)} money for 1 conservation"))
+        cost = _donation_cost_for(state, p, x_discount=(d.get("variant") == 3 and d["side2"]))
+        options.append(Option(("donate",), f"Donate {cost} money for 1 conservation"))
+    if _can_card_instead_of_donate(state, p, d):
+        options.append(Option(("card_instead_of_donate",), "Take 1 card instead of donating"))
     if d["used"]:
         options.append(Option(("done",), "Finish"))
     return options
+
+
+def _resolve_mgmt_effect(state, p, effect_name, icon):
+    if not effect_name:
+        return
+    if effect_name == "hunter_x":
+        x = cards.icons(state.players[p]).get("predator", 0)
+        if x > 0:
+            AB.hunter(state, p, "mgmt", x)
+    elif effect_name == "posturing_1":
+        E.gain(state, p, "posturing", 1)
+    elif effect_name == "sun_bathing_2":
+        AB.sun_bathing(state, p, "mgmt", 2)
+    elif effect_name == "digging_2":
+        AB.digging(state, p, "mgmt", 2)
+    elif effect_name == "reef_all":
+        abilities.trigger_all_reefs(state, p)
+    elif effect_name == "reputation_1":
+        E.gain(state, p, "reputation", 1)
+    elif effect_name == "clever":
+        E.gain(state, p, "clever", 1)
+    elif effect_name == "rep_per_2_science":
+        E.gain(state, p, "reputation", cards.icons(state.players[p]).get("science", 0) // 2)
+    elif effect_name == "search_icon":
+        E.search_deck_icon(state, p, icon)
 
 
 def _apply(state, frame, option):
@@ -200,24 +285,52 @@ def _apply(state, frame, option):
     player = state.players[p]
     key = option.key
     kind = key[0]
+    v = d.get("variant", 0)
 
     if kind == "done":
         pop(state, frame)
         return
 
+    if kind == "self_clever":
+        from .. import engine
+        pop(state, frame)
+        engine.offer_extra_action(state, p, T.ACTIONS, optional=False)
+        return
+
+    if kind == "card_instead_of_donate":
+        d["donated"] = True
+        E.gain(state, p, "card", 1)
+        if state.stack and state.stack[-1] is frame and not _anything_possible(state, p, d):
+            pop(state, frame)
+        return
+
     if kind == "donate":
-        player.money -= _donation_cost(state)
+        cost = _donation_cost_for(state, p, x_discount=(v == 3 and d["side2"]))
+        player.money -= cost
         state.donations += 1
+        player.donations_made += 1
         d["donated"] = True
 
         def effects():
             E.gain(state, p, "conservation", 1)
     else:
+        extra_w = 0
+        if kind == "ew":
+            extra_w = key[1]
+            key = key[2:]
+            kind = key[0]
         task = _task_of(key)
-        player.workers_out[task] = player.workers_out.get(task, 0) + _workers_needed(player, task)
-        d["remaining"] -= SR.task_value(player, task)
+        need = _workers_needed(player, task)
+        player.workers_out[task] = player.workers_out.get(task, 0) + need + extra_w
+        cost_strength = max(0, SR.task_value(player, task) - 2 * extra_w)
+        d["remaining"] -= cost_strength
         d["used"].append(task)
-        effects = _task_effects(state, p, key)
+        task_fx = _task_effects(state, p, key, v, d["side2"])
+
+        def effects():
+            if v == 3 and not d["side2"] and d["strength"] > cost_strength:
+                E.gain(state, p, "xtoken", 1)
+            task_fx()
 
     if not d["side2"]:
         pop(state, frame)  # the final gains may push frames of their own
@@ -229,14 +342,23 @@ def _apply(state, frame, option):
         pop(state, frame)
 
 
-def _task_effects(state, p, key):
+def _task_effects(state, p, key, variant=0, side2=False):
     kind = key[0]
     if kind == "reputation":
         return lambda: E.gain(state, p, "reputation", T.TASK_REPUTATION_GAIN)
     if kind == "partner_zoo":
-        return lambda: E.take_partner_zoo(state, p, key[1])
+        return lambda: E.take_partner_zoo(state, p, key[1], from_supply=(variant == 1))
     if kind == "university":
-        return lambda: E.take_university(state, p, key[1])
+        return lambda: E.take_university(state, p, key[1], from_supply=(variant == 1 and side2))
+    if kind == "hire_worker":
+        def hire():
+            player = state.players[p]
+            before = player.workers
+            E.gain(state, p, "worker", 1)
+            if player.workers > before:
+                player.workers_out["project"] = player.workers_out.get("project", 0) + 1
+        return hire
+
     player = state.players[p]
     played = kind in ("play_project", "play_release", "play_project_display", "play_release_display")
     if kind in ("support", "release"):
@@ -253,19 +375,28 @@ def _task_effects(state, p, key):
     extra = key[4] if len(key) > 4 else None
     project = cards.card(project_id)
     slot = next(s for s in project["slots"] if s["position"] == position)
-    if extra is not None and extra.startswith(SR.TOKEN_FLAG):
+    if extra == BONUS_WILD_FLAG:
+        player.saved_bonuses.remove("wild_base_icon")
+        extra = None
+    elif extra is not None and extra.startswith(SR.TOKEN_FLAG):
         SR.spend_breeding_token(player, extra[len(SR.TOKEN_FLAG):])
         extra = None
 
     def support():
         for reward, amount in project.get("play_bonus", []) if played else []:
             E.gain(state, p, reward, amount)
+        if played and project.get("play_effect"):
+            _resolve_mgmt_effect(state, p, project["play_effect"], project["icon"])
         if extra is not None:
             animals.release_animal(state, p, extra)
         state.project_tokens[project_id][position] = p
+        if project["category"] == "base":
+            player.supported_base_icons.add(project["icon"])
         E.take_map_token(state, p, token)
         for r in slot["rewards"]:
             E.gain(state, p, r["reward"], r["amount"])
+        if slot.get("slot_effect"):
+            _resolve_mgmt_effect(state, p, slot["slot_effect"], project["icon"])
         if project["category"] == "release":
             SR.release_bonus(state, p)
     return support
