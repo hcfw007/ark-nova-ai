@@ -202,6 +202,13 @@ def _clone(state):
 _SHUFFLE = random.Random(0)
 
 
+def _primary_opponent(state, p):
+    if state.n == 2:
+        return state.players[1 - p]
+    return max((pl for pl in state.players if pl.idx != p),
+               key=lambda pl: (pl.victory_points, pl.appeal, -pl.idx))
+
+
 def _lookahead(state, options, on):
     """[n, LOOKAHEAD_FEATURES]: what applying each option changes, up to the next decision (zero when off).
     Costs one state copy and one engine step per option, several times the rest of the encoding."""
@@ -211,7 +218,7 @@ def _lookahead(state, options, on):
     p = state.stack[-1].player
 
     def snapshot(st):
-        me, other = st.players[p], st.players[1 - p]
+        me, other = st.players[p], _primary_opponent(st, p)
         return np.array([me.appeal / 10, me.conservation / 3, me.money / 10, me.reputation / 3, len(me.hand) / 3,
                          me.xtokens / 2, me.victory_points / 10, other.victory_points / 10], dtype=np.float32)
 
@@ -248,6 +255,8 @@ def _player_features(player, out):
     kinds = [0] * (len(BUILDING_KINDS) + 1)
     empty = [0] * 5
     for b in player.zoo.buildings:
+        if b.kind == "removed":
+            continue
         kinds[BUILDING_KINDS.index(b.kind) if b.kind in BUILDING_KINDS else -1] += 1
         if b.kind == "enclosure" and not b.occupied:
             empty[min(b.size, 5) - 1] += 1
@@ -258,6 +267,8 @@ def _player_features(player, out):
 def _map_features(zoo, out):
     """out: [N_CELLS, CELL_FEATURES] view to fill."""
     for b in zoo.buildings:
+        if b.kind == "removed":
+            continue
         kind = BUILDING_KINDS.index(b.kind) if b.kind in BUILDING_KINDS else len(BUILDING_KINDS)
         for cell in b.cells:
             row = out[CELL_INDEX[cell]]
@@ -268,7 +279,7 @@ def _map_features(zoo, out):
 
 def _fill(sets, name, ids):
     span = SET_SLICES[name]
-    ids = [CARD_INDEX[c] for c in ids if c is not None][:span.stop - span.start]
+    ids = [CARD_INDEX[c] for c in ids if c is not None and c in CARD_INDEX][:span.stop - span.start]
     sets[span.start:span.start + len(ids)] = ids
 
 
@@ -331,7 +342,7 @@ def _option_rows(state, frame, options):
                 if folder:
                     folder = False
                     shown = state.display[part] if part < len(state.display) else None
-                    if shown is not None and n_cards < OPTION_CARDS:
+                    if shown is not None and shown in CARD_INDEX and n_cards < OPTION_CARDS:
                         card_ids[i, n_cards] = CARD_INDEX[shown]
                         n_cards += 1
                 if n_numbers < OPTION_NUMBERS:
@@ -379,7 +390,7 @@ def _privileged(state, me, other, on):
 def observe(state, options=None, lookahead=False, privileged=False):
     """Arrays for the decision on top of the stack, from the deciding player's side."""
     frame = state.stack[-1]
-    me, other = state.players[frame.player], state.players[1 - frame.player]
+    me, other = state.players[frame.player], _primary_opponent(state, frame.player)
     if options is None:
         options = G.legal_options(state)
 
@@ -391,9 +402,10 @@ def observe(state, options=None, lookahead=False, privileged=False):
                 len(state.stack) / 4]
     scalars += [c in state.partner_zoos_available for c in T.CONTINENTS]
     scalars += [u in state.universities_available for u in T.UNIVERSITIES]
-    for space in sorted(state.bonus_tiles)[:2]:
+    int_spaces = sorted(s for s in state.bonus_tiles if isinstance(s, int))[:2]
+    for space in int_spaces:
         scalars += [name in state.bonus_tiles[space] for name in BONUS_TILE_NAMES]
-    scalars += [0] * len(BONUS_TILE_NAMES) * (2 - min(2, len(state.bonus_tiles)))
+    scalars += [0] * len(BONUS_TILE_NAMES) * (2 - len(int_spaces))
     data = frame.data
     scalars += [(data.get(k) or 0) / 5 if isinstance(data.get(k), int) else 0 for k in FRAME_NUMBERS]
     scalars += [bool(data.get(k)) for k in FRAME_FLAGS]

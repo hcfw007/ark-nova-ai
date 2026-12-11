@@ -11,9 +11,10 @@ The search never uses hidden information: it works on a copy whose deck has been
 and it never reads another player's hand. Opponents are treated as passive.
 """
 import copy
+import math
 import random
 
-from . import cards, effects as E, engine as G, tables as T
+from . import cards, effects as E, engine as G, state as S, tables as T
 from .actions import animals as AN
 from .hexmap import neighbors
 
@@ -64,6 +65,10 @@ def endgame_points(state, p):
     for card_id in player.zoo_cards + player.final_cards:
         if card_id in E.ENDGAME:
             E.ENDGAME[card_id](state, p)
+    appeals = [pl.appeal for pl in state.players]
+    for card_id in player.zoo_cards + player.final_cards:
+        if card_id in E.ENDGAME_LAST:
+            E.ENDGAME_LAST[card_id](state, p, appeals)
     gained = player.appeal - appeal, player.conservation - conservation
     player.appeal, player.conservation = appeal, conservation
     return gained
@@ -136,12 +141,17 @@ def evaluate(state, p, w=DEFAULT_WEIGHTS):
     playable_animals = [c for c in player.hand
                         if cards.card(c)["type"] == "animal" and cards.unmet_requirements(player, c) == 0]
     for b in player.zoo.buildings:
+        if b.kind == "removed":
+            continue
         if b.kind == "enclosure" and not b.occupied:
-            fits = any((b.id, 0) in AN.housings(player, c) for c in playable_animals)
+            fits = any(any(bid == b.id for bid, _ in AN.housing_pairs(ent))
+                       for c in playable_animals for ent in AN.housings(player, c))
             share = 1.0 if fits else w["idle_enclosure"]
             value += T.BUILD_COST_PER_SPACE * b.size * w["money"] * share + (0.3 if fits else 0.0)
-        elif b.kind in ("reptile_house", "aviary", "petting_zoo"):
+        elif b.kind in ("reptile_house", "aviary", "petting_zoo", "aquarium"):
             value += T.BUILD_COST_PER_SPACE * (b.size - b.used) * w["money"] * w["idle_enclosure"]
+    value += 0.8 * len(player.saved_bonuses)
+    value += 0.4 * player.extra_hand_limit * left
 
     if state.end_by == p or (state.end_by is None and player.victory_points >= 0):
         best_other = max(q.victory_points for q in state.players if q.idx != p)
@@ -167,7 +177,19 @@ def _placement_score(zoo, cells, kind):
     return score
 
 
-def shortlist(state, options):
+def public_threat(player, left, w=DEFAULT_WEIGHTS):
+    """Fast public-only valuation of an opponent (avoids private hands and hex housing scans)."""
+    return (
+        track_value(player)
+        + w["money"] * min(player.money, MONEY_WORKING)
+        + w["xtoken"] * player.xtokens
+        + 2.5 * len(player.upgraded) * left
+        + 1.5 * (player.workers - 1) * left
+        - 1.5 * sum(len(v) for v in player.action_tokens.values())
+    )
+
+
+def shortlist(state, options, placements_per_building=PLACEMENTS_PER_BUILDING):
     """Cut the option list where positions explode: a few good spots per building, and each action
     card with at most one X-token."""
     frame = state.stack[-1]
@@ -175,7 +197,7 @@ def shortlist(state, options):
         zoo = state.players[frame.player].zoo
         groups, rest = {}, []
         for o in options:
-            if isinstance(o.key[-1], tuple) and o.key[0] in ("build", "engineer", "place"):
+            if isinstance(o.key[-1], tuple) and o.key[0] in ("build", "engineer", "place", "terrain_build", "extra_build"):
                 groups.setdefault(o.key[:-1], []).append(o)
             else:
                 rest.append(o)
@@ -183,7 +205,21 @@ def shortlist(state, options):
         for key, group in groups.items():
             kind = key[1] if len(key) > 1 else "unique"
             group.sort(key=lambda o: -_placement_score(zoo, o.key[-1], kind))
-            kept += group[:PLACEMENTS_PER_BUILDING]
+            kept += group[:placements_per_building]
+        return kept + rest
+    if frame.kind == "recon_280":
+        zoo = state.players[frame.player].zoo
+        groups, rest = {}, []
+        for o in options:
+            if o.key[0] == "place_recon" and isinstance(o.key[-1], tuple):
+                groups.setdefault(o.key[:-1], []).append(o)
+            else:
+                rest.append(o)
+        kept = []
+        for key, group in groups.items():
+            b = zoo.buildings[key[1]]
+            group.sort(key=lambda o: -_placement_score(zoo, o.key[-1], b.kind))
+            kept += group[:placements_per_building]
         return kept + rest
     if frame.kind in ("turn", "extra_action"):
         return [o for o in options if o.key[0] != "act" or _worth_trying(state, frame, o)]
@@ -210,24 +246,25 @@ def passive_option(options):
 
 def _finish_passively(state, limit=80):
     while not state.over and state.stack[-1].kind != "turn" and limit:
-        G.step(state, passive_option(G.legal_options(state, extras=False)))
+        G.step_fast(state, passive_option(G.legal_options(state, extras=False)), settle_turn_options=False)
         limit -= 1
 
 
-def _hidden_copy(state, rng):
+def _hidden_copy(state, rng, shuffle_deck=True):
     """A copy the bot may search: no log, and a deck order it could not know."""
-    clone = copy.deepcopy(state)
+    clone = S.clone(state)
     clone.log = None
     clone.cache_options, clone.cached_options = False, None  # the search edits its copies directly
     clone.rng = random.Random(rng.random())
-    clone.deck.sort()  # forget the real order entirely before shuffling
-    clone.rng.shuffle(clone.deck)
+    if shuffle_deck:
+        clone.deck.sort()  # forget the real order entirely before shuffling
+        clone.rng.shuffle(clone.deck)
     return clone
 
 
 def _open_copy(state):
     """A copy with the real deck order and draws: for a bot allowed to see everything."""
-    clone = copy.deepcopy(state)
+    clone = S.clone(state)
     clone.log = None
     clone.cache_options, clone.cached_options = False, None
     return clone
@@ -236,22 +273,55 @@ def _open_copy(state):
 class GreedyBot:
     """Looks to the end of the current turn only: each option is worth the position it leads to."""
 
-    def __init__(self, weights=None, open_info=False):
+    def __init__(self, weights=None, open_info=False, turn_depth=2, sub_depth=1,
+                 follow_limit=15, relative_weight=0.0, temperature=0.0,
+                 placements_per_building=PLACEMENTS_PER_BUILDING):
         self.w = dict(DEFAULT_WEIGHTS, **(weights or {}))
         self.open_info = open_info  # search the real deck order instead of a reshuffled one
+        self.turn_depth = turn_depth
+        self.sub_depth = sub_depth
+        self.follow_limit = follow_limit
+        self.relative_weight = relative_weight
+        self.temperature = temperature
+        self.placements_per_building = placements_per_building
 
-    def _copy(self, state, rng):
-        return _open_copy(state) if self.open_info else _hidden_copy(state, rng)
+    def _copy(self, state, rng, shuffle_deck=True):
+        return _open_copy(state) if self.open_info else _hidden_copy(state, rng, shuffle_deck=shuffle_deck)
+
+    def _score_state(self, state, p):
+        val = evaluate(state, p, self.w)
+        if self.relative_weight and state.n > 1:
+            left = 1.0 - progress(state)
+            best_opp = max(public_threat(state.players[q], left, self.w) for q in range(state.n) if q != p)
+            val -= self.relative_weight * best_opp
+        return val
 
     def value_after(self, state, option, p, depth=0):
-        clone = copy.deepcopy(state)
-        G.step(clone, option)
+        clone = S.clone(state)
+        G.step_fast(clone, option, settle_turn_options=False)
         if depth and not clone.over and clone.stack[-1].kind != "turn" and clone.stack[-1].player == p:
-            follow = shortlist(clone, G.legal_options(clone, extras=False))[:15]
+            follow = shortlist(clone, G.legal_options(clone, extras=False),
+                               self.placements_per_building)[:self.follow_limit]
             if len(follow) > 1:
                 return max(self.value_after(clone, o, p, depth - 1) for o in follow)
         _finish_passively(clone)
-        return evaluate(clone, p, self.w)
+        return self._score_state(clone, p)
+
+    def _value_after_with_plan(self, state, option, p, depth=0):
+        clone = S.clone(state)
+        G.step_fast(clone, option, settle_turn_options=False)
+        if depth and not clone.over and clone.stack[-1].kind != "turn" and clone.stack[-1].player == p:
+            follow = shortlist(clone, G.legal_options(clone, extras=False),
+                               self.placements_per_building)[:self.follow_limit]
+            if len(follow) > 1:
+                best_val, best_key = -1e18, None
+                for o in follow:
+                    v = self.value_after(clone, o, p, depth - 1)
+                    if v > best_val:
+                        best_val, best_key = v, o.key
+                return best_val, best_key
+        _finish_passively(clone)
+        return self._score_state(clone, p), None
 
     def keep_cards(self, state, options):
         player = state.players[state.stack[-1].player]
@@ -261,17 +331,63 @@ class GreedyBot:
             return max(0.0, gain) * (1.0 if playable else 0.3)
         return max(options, key=lambda o: sum(worth(c) for c in o.key[1:]))
 
+    def _select(self, scored, rng):
+        if self.temperature <= 0.0 or len(scored) == 1:
+            return max(scored, key=lambda t: t[0] + rng.random() * 0.01)[1]
+        best = max(s for s, _ in scored)
+        weights = [math.exp(max(-40.0, (s - best) / self.temperature)) for s, _ in scored]
+        total = sum(weights)
+        r = rng.random() * total
+        acc = 0.0
+        for w_i, (_, opt) in zip(weights, scored):
+            acc += w_i
+            if r <= acc:
+                return opt
+        return scored[-1][1]
+
     def choose(self, state, rng):
         frame = state.stack[-1]
         options = G.legal_options(state, extras=False)
         if len(options) == 1:
             return options[0]
         if frame.kind == "setup_keep":
+            if self.temperature > 0.0:
+                player = state.players[frame.player]
+                def worth(card_id):
+                    gain, _, playable = play_gain(player, card_id, 1.0, self.w)
+                    return max(0.0, gain) * (1.0 if playable else 0.3)
+                scored = [(sum(worth(c) for c in o.key[1:]), o) for o in options]
+                scored.sort(key=lambda t: -t[0])
+                return self._select(scored[:8], rng)
             return self.keep_cards(state, options)
-        base = self._copy(state, rng)
-        depth = 2 if frame.kind in ("turn", "extra_action") else 1
-        return max(shortlist(base, options),
-                   key=lambda o: self.value_after(base, o, frame.player, depth) + rng.random() * 0.01)
+        if not hasattr(self, "_cached_next"):
+            self._cached_next = {}
+        if frame.kind != "turn":
+            cached_key = self._cached_next.pop(frame.player, None)
+            if cached_key is not None:
+                match = next((o for o in options if o.key == cached_key), None)
+                if match is not None:
+                    return match
+        else:
+            self._cached_next.pop(frame.player, None)
+
+        needs_deck = frame.kind in ("turn", "extra_action", "act_cards", "take_card")
+        base = self._copy(state, rng, shuffle_deck=needs_deck)
+        depth = self.turn_depth if frame.kind in ("turn", "extra_action") else self.sub_depth
+        cands = shortlist(base, options, self.placements_per_building)
+        if frame.kind == "turn" and depth >= 1:
+            scored_with_next = []
+            for o in cands:
+                v, nxt = self._value_after_with_plan(base, o, frame.player, depth)
+                scored_with_next.append((v, o, nxt))
+            chosen = self._select([(v, o) for v, o, _ in scored_with_next], rng)
+            for _, o, nxt in scored_with_next:
+                if o.key == chosen.key and nxt is not None and o.key[0] == "act" and o.key[1] != "cards":
+                    self._cached_next[frame.player] = nxt
+                    break
+            return chosen
+        scored = [(self.value_after(base, o, frame.player, depth), o) for o in cands]
+        return self._select(scored, rng)
 
 
 class LookaheadBot(GreedyBot):
@@ -335,7 +451,7 @@ class LookaheadBot(GreedyBot):
         """Ways to play p's whole turn from a turn frame: [(position after it, option keys used)]."""
         lines = []
         for o in self._turn_options(state):
-            first = copy.deepcopy(state)
+            first = S.clone(state)
             G.step(first, o)
             branches = [(first, [o.key])]
             if not first.over and first.stack[-1].kind != "turn" and first.stack[-1].player == p:
@@ -343,7 +459,7 @@ class LookaheadBot(GreedyBot):
                 if len(follow) > 1:
                     branches = []
                     for x in self._one_of_each(first, p, follow):
-                        second = copy.deepcopy(first)
+                        second = S.clone(first)
                         G.step(second, x)
                         branches.append((second, [o.key, x.key]))
             for position, keys in branches:
@@ -404,11 +520,13 @@ class LookaheadBot(GreedyBot):
 
 # ---- running games ------------------------------------------------------------------------
 
-def play_game(bots, seed, max_turns_each=80, on_turn=None):
+def play_game(bots, seed, max_turns_each=80, on_turn=None, map_name="map0",
+              marine_worlds=False, action_variants=None, draft_actions=True):
     """Play one game between bots (one per seat). Returns (state, reason): reason is "finished"
     or says which guard stopped it. `on_turn(state, option)` is called for every turn choice."""
     rng = random.Random(seed)
-    state = G.new_game(len(bots), seed=seed)
+    state = G.new_game(len(bots), seed=seed, map_name=map_name, marine_worlds=marine_worlds,
+                       action_variants=action_variants, draft_actions=draft_actions)
     turns = 0
     while not state.over:
         frame = state.stack[-1]
@@ -434,7 +552,8 @@ def profile(state):
             "sponsors": kinds.count("sponsor"), "projects": player.projects_supported,
             "upgrades": len(player.upgraded), "partner_zoos": len(player.partner_zoos),
             "universities": len(player.universities), "pavilions": player.zoo.count("pavilion"),
-            "buildings": len(player.zoo.buildings),
+            "aquariums": player.zoo.count("aquarium"),
+            "buildings": sum(1 for b in player.zoo.buildings if b.kind != "removed"),
             "empty_enclosures": sum(1 for b in player.zoo.buildings if b.kind == "enclosure" and not b.occupied),
         })
     return rows

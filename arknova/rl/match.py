@@ -37,14 +37,17 @@ def _choose(net, encoder, envs, device, generator=None):
     return out
 
 
-def match(first, second, games, device, seed=0, sample=False, actions=None, maps=("map0",)):
-    """`first` and `second` are (network, encoder). Each plays both seats on games // 2 deals (games 2k and
-    2k + 1 share a deal), taking its most likely option, or sampling from its policy with `sample`.
+def match(first, second, games, device, seed=0, sample=False, actions=None, maps=("map0",),
+          n_players=2, marine_worlds=False):
+    """`first` and `second` are (network, encoder). Each plays every seat across rotated deals
+    (games n_players*k .. n_players*k + n_players - 1 share a deal), taking its most likely option,
+    or sampling from its policy with `sample`.
     Returns first's score margins (one per game). A dict passed as `actions` counts first's main actions.
     Deal k is on maps[k % len(maps)], so the maps get equal shares."""
     generator = torch.Generator(device=device).manual_seed(seed) if sample else None
-    envs = [SelfPlayEnv(seed * 100003 + g // 2, maps=(maps[g // 2 % len(maps)],)) for g in range(games)]
-    seat = [g % 2 for g in range(games)]  # first's seat in game g
+    envs = [SelfPlayEnv(seed * 100003 + g // n_players, maps=(maps[g // n_players % len(maps)],),
+                        n_players=n_players, marine_worlds=marine_worlds) for g in range(games)]
+    seat = [g % n_players for g in range(games)]  # first's seat in game g
     margins = [None] * games
     while any(m is None for m in margins):
         for side, (net, encoder) in enumerate((first, second)):
@@ -60,7 +63,8 @@ def match(first, second, games, device, seed=0, sample=False, actions=None, maps
                 _, done, info = _safe_step(envs[g], index, 0.0)
                 if done:
                     scores = info["scores"]
-                    margins[g] = scores[seat[g]] - scores[1 - seat[g]] if info["finished"] else 0
+                    best_other = max(s for i, s in enumerate(scores) if i != seat[g])
+                    margins[g] = scores[seat[g]] - best_other if info["finished"] else 0
     return margins
 
 

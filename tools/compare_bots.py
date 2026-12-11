@@ -25,18 +25,22 @@ def load(name):
 
 
 def play(task):
-    a, b, seed, seat, search, max_turns, a_mode, b_mode = task
-    bots = [bot.LookaheadBot(b, **search, **b_mode), bot.LookaheadBot(b, **search, **b_mode)]
+    a, b, seed, seat, search, max_turns, a_mode, b_mode, n_players, marine_worlds = task
+    bots = [bot.LookaheadBot(b, **search, **b_mode) for _ in range(n_players)]
     bots[seat] = bot.LookaheadBot(a, **search, **a_mode)
-    state, reason = bot.play_game(bots, seed, max_turns_each=max_turns)
+    state, reason = bot.play_game(bots, seed, max_turns_each=max_turns, marine_worlds=marine_worlds)
     rows = bot.profile(state)
-    return rows[seat], rows[1 - seat], reason == "finished"
+    opp_rows = [rows[i] for i in range(n_players) if i != seat]
+    best_opp = max(opp_rows, key=lambda r: r["score"])
+    return rows[seat], best_opp, reason == "finished"
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("a")
     parser.add_argument("b")
+    parser.add_argument("--players", type=int, default=2, choices=(2, 3, 4))
+    parser.add_argument("--marine-worlds", action="store_true")
     parser.add_argument("--seeds", type=int, default=12)
     parser.add_argument("--first-seed", type=int, default=5000)
     parser.add_argument("--workers", type=int, default=6)
@@ -51,19 +55,21 @@ def main():
     b_mode = dict(open_info=args.b_open, reply=args.b_reply)
     search = dict(depth=args.depth, width=args.width, variants=args.variants, follow=args.follow)
     a, b = load(args.a), load(args.b)
-    tasks = [(a, b, args.first_seed + i, seat, search, args.max_turns, a_mode, b_mode) for i in range(args.seeds) for seat in (0, 1)]
+    tasks = [(a, b, args.first_seed + i, seat, search, args.max_turns, a_mode, b_mode,
+              args.players, args.marine_worlds)
+             for i in range(args.seeds) for seat in range(args.players)]
     started = time.time()
     with Pool(args.workers) as pool:
         results = pool.map(play, tasks)
     margins = [ra["score"] - rb["score"] for ra, rb, _ in results]
     mean = statistics.mean(margins)
-    error = statistics.stdev(margins) / len(margins) ** 0.5
+    error = statistics.stdev(margins) / len(margins) ** 0.5 if len(margins) > 1 else 0.0
     wins = sum(m > 0 for m in margins)
     losses = sum(m < 0 for m in margins)
-    print(f"A mode {a_mode}, B mode {b_mode}")
+    print(f"A mode {a_mode}, B mode {b_mode}, players={args.players}, marine_worlds={args.marine_worlds}")
     print(f"{args.a} vs {args.b}; search {search}; {len(tasks)} games in {time.time() - started:.0f}s; "
           f"{sum(done for _, _, done in results)} finished")
-    print(f"margin for A: {mean:+.1f} +/- {error:.1f} (standard error); A wins {wins}, loses {losses}, "
+    print(f"margin for A vs best opp: {mean:+.1f} +/- {error:.1f} (standard error); A wins {wins}, loses {losses}, "
           f"draws {len(margins) - wins - losses}")
     keys = ("score", "appeal", "conservation", "animals", "sponsors", "projects", "money", "pavilions",
             "partner_zoos", "reputation", "empty_enclosures")

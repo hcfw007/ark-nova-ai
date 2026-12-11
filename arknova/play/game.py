@@ -16,7 +16,11 @@ from arknova.state import clone
 
 from . import feed, paths
 
-HIDDEN = {"setup_keep"}  # the AI's choices here would reveal its hand
+HIDDEN = {"setup_keep", "setup_action_draft"}  # the AI's choices here would reveal hidden setup info
+HIDDEN_LABELS = {
+    "setup_keep": "Kept 4 starting cards",
+    "setup_action_draft": "Drafted an action card",
+}
 
 SAVE_DIR = paths.DATA / "human_games"
 CURRENT = SAVE_DIR / "current.json"  # the game in progress, rewritten after every change
@@ -37,9 +41,9 @@ def find(options, key):
     return next(i for i, o in enumerate(options) if norm(o.key) == k)
 
 
-def replay(seed, map_name, moves):
+def replay(seed, map_name, moves, n_players=2, marine_worlds=False):
     """The state after playing `moves` (normalised keys) from a new game."""
-    state = G.new_game(2, seed=seed, map_name=map_name)
+    state = G.new_game(n_players, seed=seed, map_name=map_name, marine_worlds=marine_worlds)
     for key in moves:
         options = G.legal_options(state)
         G.step(state, options[find(options, key)])
@@ -49,12 +53,14 @@ def replay(seed, map_name, moves):
 class Game:
     path = None  # where checkpoint() keeps this game (an account's own file); None = CURRENT
 
-    def __init__(self, ai, seed=None, human=0, map_name="map0"):
+    def __init__(self, ai, seed=None, human=0, map_name="map0", n_players=2, marine_worlds=False):
         self.ai = ai
         self.seed = random.randrange(1 << 30) if seed is None else seed
         self.human = human
         self.map_name = map_name
-        self.state = G.new_game(2, seed=self.seed, map_name=map_name)
+        self.n_players = n_players
+        self.marine_worlds = marine_worlds
+        self.state = G.new_game(n_players, seed=self.seed, map_name=map_name, marine_worlds=marine_worlds)
         self.initial_bonus_tiles = {space: list(tiles) for space, tiles in self.state.bonus_tiles.items()}
         self.moves = []  # every option taken, by either side
         self.reward_claims = []  # rebuilt from moves, including for older saved games
@@ -128,8 +134,9 @@ class Game:
             a = self.ai.analyse(self)
             option = options[a.best]
             kind = self.state.stack[-1].kind
-            shown = "Kept 4 starting cards" if kind in HIDDEN else label(option)
-            self.ai_moves.append({"kind": kind, "label": shown,
+            seat = self.state.stack[-1].player
+            shown = HIDDEN_LABELS[kind] if kind in HIDDEN else label(option)
+            self.ai_moves.append({"kind": kind, "seat": seat, "label": shown,
                                   "prob": None if a.extra.get("heuristic") else a.probs[a.best]})
             self.ai_moves[-1]["feed"] = [] if kind in HIDDEN else self._recorded_step(option)
             if kind in HIDDEN:
@@ -269,7 +276,9 @@ class Game:
     # ---- saving -----------------------------------------------------------------------------
 
     def to_json(self):
-        return {"seed": self.seed, "map": self.map_name, "human": self.human, "ai": self.ai.name,
+        return {"seed": self.seed, "map": self.map_name, "human": self.human,
+                "n_players": self.n_players, "marine_worlds": self.marine_worlds,
+                "ai": self.ai.name,
                 "opponent": getattr(self.ai, "checkpoint", None), "hint": self.hint_name,
                 "started": self.started, "moves": self.moves, "records": self.records,
                 "ai_moves": self.ai_moves, "ai_history": self.ai_history,
@@ -290,7 +299,10 @@ class Game:
         game = cls.__new__(cls)
         game.ai, game.seed, game.human = ai, data["seed"], data["human"]
         game.map_name, game.started = data["map"], data["started"]
-        game.state = G.new_game(2, seed=game.seed, map_name=game.map_name)
+        game.n_players = data.get("n_players", 2)
+        game.marine_worlds = data.get("marine_worlds", False)
+        game.state = G.new_game(game.n_players, seed=game.seed, map_name=game.map_name,
+                                marine_worlds=game.marine_worlds)
         game.initial_bonus_tiles = {space: list(tiles) for space, tiles in game.state.bonus_tiles.items()}
         game.moves, game.records, game.undo_stack, game.redo_stack = [], [], [], []
         game.reward_claims = []
@@ -320,8 +332,10 @@ class Game:
                 acted = True
             elif game.to_move() != game.human and len(options) > 1:
                 kind = game.state.stack[-1].kind  # the AI's turn as the board lists it, without its odds
+                seat = game.state.stack[-1].player
                 option = options[find(options, key)]
-                game.ai_moves.append({"kind": kind, "label": "Kept 4 starting cards" if kind in HIDDEN else label(option),
+                game.ai_moves.append({"kind": kind, "seat": seat,
+                                      "label": HIDDEN_LABELS[kind] if kind in HIDDEN else label(option),
                                       "prob": None})
             ai_step = game.to_move() != game.human
             hidden = ai_step and game.state.stack[-1].kind in HIDDEN

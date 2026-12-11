@@ -55,6 +55,8 @@ class NewGame(BaseModel):
     human: int = 0
     checkpoint: str | None = None
     map: str = "map0"
+    n_players: int = 2
+    marine_worlds: bool = False
 
 
 # Maps the board offers: Map 0 first, then maps 1-8 and A.
@@ -84,6 +86,8 @@ class Replay(BaseModel):
     seed: int
     map: str = "map0"
     moves: list
+    n_players: int = 2
+    marine_worlds: bool = False
 
 
 class HintModel(BaseModel):
@@ -373,9 +377,18 @@ def hint_model(req: HintModel, x_lang: str | None = Header(None), user: str = De
 def new(req: NewGame, x_lang: str | None = Header(None), user: str = Depends(player)):
     if req.map not in MAPS:
         raise HTTPException(400, f"no map {req.map}")
+    if not 2 <= req.n_players <= 4:
+        raise HTTPException(400, "n_players must be 2, 3, or 4")
+    if not 0 <= req.human < req.n_players:
+        raise HTTPException(400, "human seat out of range")
     if req.map != "map0" and req.checkpoint and not _any_map(req.checkpoint):
         raise HTTPException(400, "this opponent only plays Map 0")
-    game = Game(_ai(req.checkpoint, req.map), seed=req.seed, human=req.human, map_name=req.map)
+    if req.n_players > 2 or req.marine_worlds:
+        opp = HeuristicAI(req.checkpoint) if req.checkpoint in BUILTIN_OPPONENTS else HeuristicAI("greedy")
+    else:
+        opp = _ai(req.checkpoint, req.map)
+    game = Game(opp, seed=req.seed, human=req.human, map_name=req.map,
+                n_players=req.n_players, marine_worlds=req.marine_worlds)
     game.path = _path(user)
     _keep(user, game)
     return _board(user, x_lang)
@@ -449,10 +462,10 @@ def checkpoints(user: str = Depends(current_user)):
 def ai_analyse(req: Replay, user: str = Depends(current_user)):
     if not auth.can_hint(user):
         raise HTTPException(403, "this account may not use the AI's analysis")
-    if req.map not in MAPS or len(req.moves) > MAX_REPLAY_MOVES:
+    if req.map not in MAPS or len(req.moves) > MAX_REPLAY_MOVES or not 2 <= req.n_players <= 4:
         raise HTTPException(400, "no such game")
     try:
-        state = replay(req.seed, req.map, req.moves)
+        state = replay(req.seed, req.map, req.moves, n_players=req.n_players, marine_worlds=req.marine_worlds)
     except (StopIteration, TypeError, ValueError, G.EngineError):
         raise HTTPException(400, "these moves do not make a game")
     adviser = _ai()

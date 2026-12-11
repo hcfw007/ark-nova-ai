@@ -36,6 +36,16 @@ TITLES = {
     "gain_partner_zoo": "Gain a partner zoo", "gain_university": "Gain a university", "move_animals": "Move animals",
     "multiplier_repeat": "Use the x2 token?", "okapi_stable": "Okapi Stable", "paid_sponsor": "Play a sponsor for money?",
     "place_multiplier": "Place the x2 token", "waza_kind": "WAZA Special Assignment: choose a kind",
+    "setup_action_draft": "Draft an asymmetric action card",
+    "ab_mark": "Mark a display card", "ab_extra_shift": "Extra Shift: move an action card",
+    "ab_helpful": "Helpful: choose an option", "ab_adapt": "Adapt: swap an animal icon",
+    "ab_trade": "Trade: swap a card with the display", "ab_shark": "Shark Attack: remove a card",
+    "ab_glide": "Glide: move an action card", "ab_cut_down": "Cut Down: discard cards from the display",
+    "ab_symbiosis": "Symbiosis: tuck an animal card", "search_deck_icon": "Search deck for icon",
+    "search_uni_pick": "Choose a special university", "rep15_tile": "Reputation 15: take a bonus tile",
+    "conf_aus_269": "Conference on Australia: expand an enclosure", "mre_270": "Marine Research Expedition",
+    "pub_donate": "Publications: donate for conservation", "hw_discard_pick": "Horse Whisperer: take a pet from discard",
+    "recon_280": "Reconstruction: reposition buildings",
 }
 
 
@@ -43,7 +53,7 @@ def title(kind):
     return i18n.tr(f"decisionTitles.{kind}", TITLES.get(kind, kind.replace("_", " ")))
 SQRT3 = math.sqrt(3)
 # Icons counted on a player's board, in the order the board shows them.
-ICON_ORDER = list(T.CONTINENTS) + ["bird", "predator", "herbivore", "reptile", "primate", "bear", "pet",
+ICON_ORDER = list(T.CONTINENTS) + ["bird", "predator", "herbivore", "reptile", "primate", "bear", "pet", "seaAnimal",
                                    "science", "rock", "water"]
 
 
@@ -100,7 +110,13 @@ def card(cid):
     out = {"id": cid, "name": card_name(c), "type": c["type"], "tags": c.get("tags", []),
            "requirements": [str(r) for r in c.get("requirements", [])],
            "appeal": c.get("appeal", 0), "conservation": c.get("conservation", 0),
-           "reputation": c.get("reputation", 0), "text": [], "effects": [], "abilities": []}
+           "reputation": c.get("reputation", 0), "wave": bool(c.get("wave", False)),
+           "text": [], "effects": [], "abilities": []}
+    if c.get("reef_dweller_abilities"):
+        out["reef_dweller_abilities"] = [
+            {"name": a.get("name"), "keyword": a.get("keyword"), "value": a.get("value"),
+             "text": tidy(a.get("text", ""))} for a in c["reef_dweller_abilities"]
+        ]
     for key in ("min_reputation", "max_appeal"):
         if key in c:
             out[key] = c[key]
@@ -263,14 +279,16 @@ def zoo(player, state=None):
         cells.append({"q": q, "r": r, "x": x, "y": y, "terrain": cell.terrain, "bonus": cell.bonus,
                       "build2": cell.build2_only, "building": z.cell_owner.get((q, r)), "site": site.get((q, r))})
     homes, home_ids = {}, {}
-    for cid, (building, _) in player.housing.items():
-        homes.setdefault(building, []).append(card_name(C.card(cid)))
-        home_ids.setdefault(building, []).append(cid)
+    for cid, ent in player.housing.items():
+        for building, _ in A.housing_pairs(ent):
+            if building >= 0:
+                homes.setdefault(building, []).append(card_name(C.card(cid)))
+                home_ids.setdefault(building, []).append(cid)
     buildings = [{"id": b.id, "kind": b.kind, "size": b.size, "capacity": b.capacity, "occupied": b.occupied,
                   "used": b.used, "name": b.name, "cells": [list(c) for c in sorted(b.cells)],
                   "animals": homes.get(b.id, []), "animal_cards": [card(c) for c in home_ids.get(b.id, [])],
                   "sponsor_card": card(b.name) if b.kind == "unique" and b.name and _is_card(b.name) else None}
-                 for b in z.buildings]
+                 for b in z.buildings if b.kind != "removed"]
     return {"cells": cells, "buildings": buildings}
 
 
@@ -302,6 +320,7 @@ def slots(state, p, options):
     out = []
     for i, action in enumerate(player.slots):
         entry = {"action": action, "strength": i + 1, "upgraded": action in player.upgraded,
+                 "variant": player.action_variants.get(action, 0),
                  "tokens": E.tokens_on(state, p, action) if hasattr(E, "tokens_on") else []}
         if turn:
             entry["playable"] = action in acting
@@ -323,6 +342,8 @@ def player(state, p, me, options):
            "slots": slots(state, p, options), "icons": icons, "partner_zoos": list(pl.partner_zoos),
            "universities": list(pl.universities), "projects_supported": pl.projects_supported,
            "zoo_cards": [card(c) for c in pl.zoo_cards], "zoo": zoo(pl, state), "hand_size": len(pl.hand),
+           "action_variants": dict(pl.action_variants), "saved_bonuses": list(pl.saved_bonuses),
+           "extra_hand_limit": pl.extra_hand_limit,
            "last_action": pl.last_action}
     if p == me:
         out["hand"] = [{**card(c), "status": readiness(state, p, c)} for c in pl.hand]
@@ -385,8 +406,8 @@ def readable(label, cards=True):
     if m and m[1] in _UNIVERSITY:
         return f"University: {_UNIVERSITY[m[1]][1]}"
     m = re.fullmatch(r"Take bonus tile:? (\w+)", label)
-    if m and m[1] in T.BONUS_TILES:
-        return f"Take bonus tile: {', '.join(effect_label(k, a) for k, a in T.BONUS_TILES[m[1]])}"
+    if m and m[1] in T.ALL_BONUS_TILES:
+        return f"Take bonus tile: {', '.join(effect_label(k, a) for k, a in T.ALL_BONUS_TILES[m[1]])}"
     if cards:
         label = re.sub(r"\b\d{3}\b", _card_word, label)
     label = re.sub(r"\bWaza\b", "WAZA", label.replace("_", " "))
@@ -403,7 +424,7 @@ def _action_in(key, label):
 
 
 def _feeds_kiosk(kind, occupied=False):
-    return kind in ("pavilion", "unique") or kind in SPECIAL or (kind == "enclosure" and occupied)
+    return kind in ("pavilion", "unique", "aquarium") or kind in SPECIAL or (kind == "enclosure" and occupied)
 
 
 def place_preview(state, p, kind, cells):
@@ -891,7 +912,7 @@ SECRET_DISCARDS = {"discard_hand", "discard_final"}  # what the AI throws away s
 
 def _named(raw):
     """A label with card numbers turned into names (the Chinese labels already have them), and those cards."""
-    ids = [n for n in re.findall(r"\b\d{3}\b", raw) if n in C.all_cards()]
+    ids = [n for n in re.findall(r"\b\d{3}\b", raw) if n in C.all_cards(True)]
     if i18n.is_zh():
         return loc(raw), ids
     return readable(raw), ids
@@ -942,6 +963,7 @@ def _display_slot(state, me, i, c):
                   "why": i18n.tr("readiness.outOfReach", "Out of reach: needs reputation {rep} (a Snap can still take it)",
                                  rep=T.folder_reputation(folder))}
     return {"folder": folder, "card": card(c), "in_reach": reach, "reach_reputation": T.folder_reputation(folder),
+            "marked_by": state.display_marks.get(c) if c is not None else None,
             "status": status}
 
 
@@ -952,7 +974,8 @@ def _board(game, hints=True):
     projects = [{"card": card(c), "tokens": {str(k): v for k, v in state.project_tokens.get(c, {}).items()},
                  "base": c in state.base_projects} for c in state.base_projects + state.projects]
     return {
-        "seed": game.seed, "map": game.map_name, "human": me, "ai_name": game.ai.name,
+        "seed": game.seed, "map": game.map_name, "human": me, "n_players": state.n,
+        "marine_worlds": state.marine_worlds, "ai_name": game.ai.name,
         "over": state.over, "scores": state.scores,
         # your_decision: the human chooses; end_turn: the human's turn is over, waiting for End turn;
         # over: game finished.
@@ -978,5 +1001,7 @@ def _board(game, hints=True):
         "can_restart_turn": game.turn_points() > 0,
         "undo_leaves_turn": game.undo_leaves_turn(),
         "turn_log": [loc(re.sub(r" at \(\(.*?\)(,\)|\))", "", line.split(": ", 1)[-1])) for line in game.turn_log()],
-        "log": [m for m in (state.log or []) if not m.startswith(f"P{1 - me} setup_keep")][-40:],
+        "log": [m for m in (state.log or [])
+                if not any(m.startswith(f"P{q} {h}") for q in range(state.n) if q != me
+                           for h in ("setup_keep", "setup_action_draft"))][-40:],
     }
