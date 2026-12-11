@@ -26,6 +26,7 @@ class Cell:
 class MapDef:
     name: str
     cells: dict = field(default_factory=dict)
+    _terrain_cache: dict = field(default_factory=dict, repr=False, compare=False)
 
     @staticmethod
     def from_columns(name, columns):
@@ -80,6 +81,8 @@ SHAPES = {
     ('petting_zoo', 3): {(0, 0), (1, -1), (2, -1)},
     ('reptile_house', 5): {(0, 0), (-1, 0), (-1, 1), (1, -1), (1, 0)},
     ('aviary', 5): {(0, 0), (-1, 0), (1, -1), (-1, 1), (0, 1)},
+    ('aquarium', 2): {(0, 0), (1, 0)},
+    ('aquarium', 5): {(0, 0), (1, -1), (1, 0), (2, -1), (2, 0)},
 }
 SPECIAL = ('petting_zoo', 'reptile_house', 'aviary')
 
@@ -117,8 +120,8 @@ class Building:
 
 
 def _shape_positions(mapdef, base):
-    """[(cells, frozenset, all plain, covers a Build II space, cells on the border, rock next to it,
-    water next to it)] for each distinct position of the shape that lies on the map."""
+    """[(cells, frozenset, non_plain_count, all_water, covers a Build II space, cells on the border,
+    rock next to it, water next to it)] for each distinct position of the shape that lies on the map."""
     positions = mapdef.__dict__.setdefault("_positions", {})  # kept on the map: it never changes
     key = tuple(sorted(base))
     if key not in positions:
@@ -131,7 +134,9 @@ def _shape_positions(mapdef, base):
                     continue
                 seen.add(fs)
                 near = {n for c in placed for n in neighbors(c) if n not in fs and n in cells}
-                out.append((placed, fs, all(cells[c].terrain == 'plain' for c in placed),
+                non_plain = sum(cells[c].terrain != 'plain' for c in placed)
+                all_water = all(cells[c].terrain == 'water' for c in placed)
+                out.append((placed, fs, non_plain, all_water,
                             any(cells[c].build2_only for c in placed), sum(mapdef.is_border(c) for c in placed),
                             sum(cells[n].terrain == 'rock' for n in near),
                             sum(cells[n].terrain == 'water' for n in near)))
@@ -158,25 +163,35 @@ class Zoo:
         return clone
 
     def legal_placements(self, kind, size, build2=False, shape=None, need_rock=0, need_water=0,
-                         min_border=0, adjacent=True, any_terrain=False):
+                         min_border=0, adjacent=True, any_terrain=False, on_water=False, max_terrain=0):
         """Legal positions. `any_terrain` (Diversity Researcher) lets buildings cover water and rock
-        spaces and drops need_rock / need_water."""
+        spaces and drops need_rock / need_water. `on_water` (279 Underwater Tunnel) places strictly on
+        water spaces. `max_terrain` (Build Variant 4) permits covering up to N rock/water cells."""
+        if kind == 'aquarium' and not on_water:
+            need_water = max(need_water, 1)
         if any_terrain:
             need_rock = need_water = 0
         if kind in SPECIAL and self.count(kind):
             return []
+        if kind == 'aquarium' and any(b.kind == 'aquarium' and b.size == size for b in self.buildings):
+            return []
         cache_key = (kind, size, build2, None if shape is None else tuple(sorted(shape)), need_rock, need_water,
-                     min_border, adjacent, any_terrain)
+                     min_border, adjacent, any_terrain, on_water, max_terrain)
         if cache_key in self._placements:
             return self._placements[cache_key]
         base = shape if shape is not None else SHAPES[(kind, size)]
         owner = self.cell_owner
         kiosks = [c for b in self.buildings if b.kind == 'kiosk' for c in b.cells] if kind == 'kiosk' else ()
         occupied_adj = {n for c in owner for n in neighbors(c)}
-        first = not self.buildings
+        first = not owner
         found = []
-        for placed, fs, plain, has_build2, on_border, rock, water in _shape_positions(self.mapdef, base):
-            if (not plain and not any_terrain) or (has_build2 and not build2) or on_border < min_border:
+        for placed, fs, non_plain, all_water, has_build2, on_border, rock, water in _shape_positions(self.mapdef, base):
+            if on_water:
+                if not all_water:
+                    continue
+            elif non_plain and not any_terrain and non_plain > max_terrain:
+                continue
+            if (has_build2 and not build2) or on_border < min_border:
                 continue
             if need_rock > rock or need_water > water:
                 continue
@@ -193,6 +208,19 @@ class Zoo:
         result = self._placements[cache_key] = sorted(found, key=lambda s: tuple(sorted(s)))
         return result
 
+    def remove_building(self, building_id):
+        """Remove a building from the map without shifting building.id indices (CUT_DOWN)."""
+        b = self.buildings[building_id]
+        for c in b.cells:
+            self.cell_owner.pop(c, None)
+        b.kind = "removed"
+        b.size = 0
+        b.cells = frozenset()
+        b.occupied = False
+        b.used = 0
+        b.extra_size = 0
+        self._placements.clear()
+
     def place(self, kind, size, cells, name=None):
         """Place a building; returns (building, bonuses on covered cells)."""
         cells = frozenset(cells)
@@ -208,9 +236,15 @@ class Zoo:
         return b, bonuses
 
     def adjacent_terrain(self, cells, terrain):
-        adj = {n for c in cells for n in neighbors(c)
-               if n not in cells and n in self.mapdef.cells and self.mapdef.cells[n].terrain == terrain}
-        return len(adj)
+        key = (cells if type(cells) is frozenset else frozenset(cells), terrain)
+        cached = self.mapdef._terrain_cache.get(key)
+        if cached is not None:
+            return cached
+        adj = {n for c in key[0] for n in neighbors(c)
+               if n not in key[0] and n in self.mapdef.cells and self.mapdef.cells[n].terrain == terrain}
+        res = len(adj)
+        self.mapdef._terrain_cache[key] = res
+        return res
 
     def adjacent_buildings(self, b):
         ids = {self.cell_owner[n] for c in b.cells for n in neighbors(c)
@@ -223,7 +257,7 @@ class Zoo:
             if k.kind != 'kiosk':
                 continue
             for a in self.adjacent_buildings(k):
-                if (a.kind in ('pavilion', 'unique') or a.kind in SPECIAL
+                if (a.kind in ('pavilion', 'unique', 'aquarium') or a.kind in SPECIAL
                         or (a.kind == 'enclosure' and a.occupied)):
                     total += 1
         return total

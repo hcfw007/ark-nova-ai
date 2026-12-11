@@ -33,17 +33,79 @@ def cards_in_range(state, p):
 
 def take_from_display(state, index):
     card_id, state.display[index] = state.display[index], None
+    if card_id is not None and card_id in state.display_marks:
+        owner = state.display_marks.pop(card_id)
+        gain(state, owner, "money", 2)
+    return card_id
+
+
+def discard_from_display(state, index):
+    """Discard a card from display folder `index`; if marked, it goes to the marker owner's hand instead."""
+    card_id, state.display[index] = state.display[index], None
+    if card_id is None:
+        return None
+    if card_id in state.display_marks:
+        owner = state.display_marks.pop(card_id)
+        to_hand(state, owner, card_id, True)
+    else:
+        state.discard.append(card_id)
     return card_id
 
 
 def refill_display(state):
     kept = [c for c in state.display if c is not None]
+    if not state.marine_worlds:
+        while len(kept) < T.DISPLAY_SIZE:
+            card_id = draw_from_deck(state)
+            if card_id is None:
+                break
+            kept.append(card_id)
+        state.display = kept + [None] * (T.DISPLAY_SIZE - len(kept))
+        return
+    wave_budget = len(state.deck) + len(state.discard) + T.DISPLAY_SIZE
     while len(kept) < T.DISPLAY_SIZE:
         card_id = draw_from_deck(state)
         if card_id is None:
             break
         kept.append(card_id)
+        if cards.card(card_id).get("wave") and wave_budget > 0:
+            wave_budget -= 1
+            gone = kept.pop(0)
+            if gone in state.display_marks:
+                owner = state.display_marks.pop(gone)
+                to_hand(state, owner, gone, True)
+            else:
+                state.discard.append(gone)
     state.display = kept + [None] * (T.DISPLAY_SIZE - len(kept))
+
+
+def search_deck_icon(state, p, icon):
+    """Reveal cards from top of deck until one has `icon`; take it into hand, tuck others under deck."""
+    revealed, found, reshuffled = [], None, False
+    while True:
+        if not state.deck:
+            if reshuffled or not state.discard:
+                break
+            state.deck, state.discard = state.discard, []
+            state.rng.shuffle(state.deck)
+            reshuffled = True
+        card_id = state.deck.pop()
+        if cards.icons_of(card_id).get(icon, 0) > 0:
+            found = card_id
+            break
+        revealed.append(card_id)
+    if revealed:
+        state.deck = list(reversed(revealed)) + state.deck
+    if found is not None:
+        to_hand(state, p, found, True)
+    return found
+
+
+def action_variant(state, p, action):
+    """Marine Worlds variant (0 = standard, 1..4 = asymmetric) for the action card currently in use."""
+    if state.borrowed and state.borrowed[0] == action:
+        return state.borrowed[2] if len(state.borrowed) > 2 else 0
+    return state.players[p].action_variants.get(action, 0)
 
 
 def advance_break(state, p, steps):
@@ -114,6 +176,7 @@ BREAK_INCOME_HOOKS = []  # fn(state, p): extra income in every break (map rules)
 CONDITION_ALLOWANCE = []  # fn(state, player, card_id) -> int: animal conditions that may be ignored (map rules)
 SPONSOR_LEVEL_DELTA = []  # fn(state, p, card_id) -> int: change to a sponsor's level (map rules)
 ENDGAME = {}        # card id -> fn(state, p): at final scoring; use score(), not gain()
+ENDGAME_LAST = {}   # card id -> fn(state, p, appeals): scored after all other endgame cards (274 Mascot Statue)
 
 
 def register(table, *card_ids):
@@ -158,8 +221,17 @@ def apply_effects(state, p, effects):
 def gain(state, p, kind, amount=1):
     """Apply one effect to player p. Unknown kinds raise, so typos surface in tests."""
     player = state.players[p]
+    if kind == "saved_bonus":
+        if amount:
+            player.saved_bonuses.append(amount)
+        return
     if amount <= 0:
         return
+    if kind == "money" and state.turn.get("sponsors_money_bonus"):
+        bp, bonus = state.turn["sponsors_money_bonus"]
+        if bp == p:
+            state.turn.pop("sponsors_money_bonus")
+            amount += bonus
     if state.ledger is not None:
         state.ledger.append(("gain", p, kind, amount, state.causes[-1] if state.causes else None))
     if kind == "money":
@@ -202,6 +274,17 @@ def gain(state, p, kind, amount=1):
         push(state, "gain_university", p)
     elif kind == "sponsor_for_money":
         push(state, "paid_sponsor", p)
+    elif kind == "snap_hand_limit":
+        player.extra_hand_limit += amount
+        push(state, "ab_snap", p, left=1, can_replenish=False, replenish_between=False)
+    elif kind == "adapt":
+        drawn = [state.final_deck.pop() for _ in range(min(amount, len(state.final_deck)))]
+        if drawn:
+            player.final_cards.extend(drawn)
+            push(state, "discard_final", p, count=len(drawn))
+    elif kind == "posturing":
+        for _ in range(amount):
+            push(state, "free_build", p, kinds=[("kiosk", 1), ("pavilion", 1)])
     else:
         raise ValueError(f"unknown effect {kind!r}")
 
@@ -242,6 +325,10 @@ def _gain_reputation(state, p, amount):
         if player.reputation >= T.REPUTATION_CAP_WITHOUT_CARDS_II and "cards" not in player.upgraded:
             break
         player.reputation += 1
+        if player.reputation == T.REPUTATION_MAX and state.marine_worlds and state.bonus_tiles.get("rep15"):
+            tile = state.bonus_tiles["rep15"].pop(0)
+            under(state, ("track", "reputation", player.reputation), apply_effects, state, p, T.ALL_BONUS_TILES[tile])
+            continue
         bonus = T.REPUTATION_BONUS.get(player.reputation)
         if bonus:
             under(state, ("track", "reputation", player.reputation), gain, state, p, bonus, 1)
@@ -262,35 +349,80 @@ def token_income(state, p):
             apply_effects(state, p, effects)
 
 
-def can_take_partner_zoo(state, p, continent):
+def partner_zoo_supply(state, continent):
+    """Tiles of `continent` remaining in the off-board supply (4 total minus owned minus on board)."""
+    owned = sum(pl.partner_zoos.count(continent) for pl in state.players)
+    on_board = 1 if continent in state.partner_zoos_available else 0
+    return max(0, 4 - owned - on_board)
+
+
+def can_take_partner_zoo(state, p, continent, from_supply=False):
     player = state.players[p]
     slot = len(player.partner_zoos)
-    return (continent in state.partner_zoos_available and continent not in player.partner_zoos
-            and slot < T.MAX_PARTNER_ZOOS and (slot < 2 or "association" in player.upgraded))
+    if slot >= T.MAX_PARTNER_ZOOS or (slot >= 2 and "association" not in player.upgraded):
+        return False
+    if from_supply:
+        return partner_zoo_supply(state, continent) > 0
+    return continent in state.partner_zoos_available and continent not in player.partner_zoos
 
 
-def take_partner_zoo(state, p, continent):
+def take_partner_zoo(state, p, continent, from_supply=False):
     player = state.players[p]
     slot = len(player.partner_zoos)
     before = cards.icons(player)
     player.partner_zoos.append(continent)
-    state.partner_zoos_available.discard(continent)
+    if not from_supply:
+        state.partner_zoos_available.discard(continent)
     icons_played(state, p, {continent: 1}, before)
     apply_effects(state, p, state.map["partner_zoo_slots"][slot])
 
 
-def can_take_university(state, p, university):
+def university_supply(state, university):
+    """Tiles of a standard university remaining in the off-board supply (4 total)."""
+    owned = sum(pl.universities.count(university) for pl in state.players)
+    on_board = 1 if university in state.universities_available else 0
+    return max(0, 4 - owned - on_board)
+
+
+def available_universities(state, p, from_supply=False):
+    """All university ids player p may take right now."""
     player = state.players[p]
-    return (university in state.universities_available and university not in player.universities
-            and len(player.universities) < len(state.map["university_slots"]))
+    if len(player.universities) >= len(state.map["university_slots"]):
+        return []
+    found = [u for u in T.UNIVERSITIES if can_take_university(state, p, u, from_supply=from_supply)]
+    if state.marine_worlds and (from_supply or "search_uni" in state.universities_available):
+        found += [u for u in T.SPECIAL_UNIVERSITIES if u in state.special_universities_available]
+    return found
 
 
-def take_university(state, p, university):
+def can_take_university(state, p, university, from_supply=False):
+    player = state.players[p]
+    if len(player.universities) >= len(state.map["university_slots"]):
+        return False
+    if university in T.UNI_CATEGORY:
+        return (state.marine_worlds and university in state.special_universities_available
+                and (from_supply or "search_uni" in state.universities_available))
+    if from_supply:
+        return university_supply(state, university) > 0
+    return university in state.universities_available and university not in player.universities
+
+
+def take_university(state, p, university, from_supply=False):
     player = state.players[p]
     slot = len(player.universities)
     before = cards.icons(player)
     player.universities.append(university)
-    state.universities_available.discard(university)
+    if university in T.UNI_CATEGORY:
+        cat = T.UNI_CATEGORY[university]
+        state.special_universities_available.discard(university)
+        if not from_supply:
+            state.universities_available.discard("search_uni")
+        icons_played(state, p, {"science": 1, cat: 1}, before)
+        apply_effects(state, p, state.map["university_slots"][slot])
+        search_deck_icon(state, p, cat)
+        return
+    if not from_supply:
+        state.universities_available.discard(university)
     science = {"science2": 2, "science_rep": 1}.get(university, 0)
     icons_played(state, p, {"science": science} if science else {}, before)
     apply_effects(state, p, state.map["university_slots"][slot])
@@ -305,9 +437,14 @@ AFTER_BUILD_HOOKS = []  # fn(state, player_idx, building); may push choice frame
 def place_building(state, p, kind, size, cells, name=None):
     """Put a building on the map (no payment) and resolve everything placement triggers."""
     player = state.players[p]
+    icons_before = cards.icons(player) if kind == "aquarium" else None
     building, bonuses = player.zoo.place(kind, size, cells, name=name)
+    if "280" in player.zoo_cards:  # 280 Reconstruction disables map placement bonuses
+        bonuses = []
     for hook in reversed(AFTER_BUILD_HOOKS):
         hook(state, p, building)
+    if kind == "aquarium":
+        icons_played(state, p, {"water": 1}, icons_before)
     if kind == "pavilion":
         under(state, ("build", "pavilion"), gain, state, p, "appeal", 1)
     if not player.full_cover_scored and player.zoo.is_fully_covered():
@@ -366,7 +503,22 @@ def _tile_apply(state, frame, option):
         gain(state, frame.player, "money", T.CONSERVATION_TILE_MONEY)
     else:
         state.bonus_tiles[frame.data["space"]].remove(option.key[1])
-        apply_effects(state, frame.player, T.BONUS_TILES[option.key[1]])
+        apply_effects(state, frame.player, T.ALL_BONUS_TILES[option.key[1]])
+
+
+def _rep15_tile_options(state, frame):
+    tiles = state.bonus_tiles.get("rep15", [])
+    return [Option(("tile", t), f"Take reputation-15 bonus tile {t}") for t in tiles] + [
+        Option(("appeal",), "Gain 1 appeal")]
+
+
+def _rep15_tile_apply(state, frame, option):
+    pop(state, frame)
+    if option.key[0] == "appeal":
+        state.players[frame.player].appeal += 1
+    else:
+        state.bonus_tiles["rep15"].remove(option.key[1])
+        apply_effects(state, frame.player, T.ALL_BONUS_TILES[option.key[1]])
 
 
 def _take_card_options(state, frame):
@@ -439,8 +591,7 @@ def _partner_zoo_apply(state, frame, option):
 
 
 def _university_options(state, frame):
-    return [Option(("university", u), f"University: {u}") for u in T.UNIVERSITIES
-            if can_take_university(state, frame.player, u)] or [SKIP]
+    return [Option(("university", u), f"University: {u}") for u in available_universities(state, frame.player)] or [SKIP]
 
 
 def _university_apply(state, frame, option):
@@ -455,9 +606,13 @@ def _discard_final_options(state, frame):
 
 
 def _discard_final_apply(state, frame, option):
-    pop(state, frame)
-    state.players[frame.player].final_cards.remove(option.key[1])
+    player = state.players[frame.player]
+    player.final_cards.remove(option.key[1])
     state.final_deck.insert(0, option.key[1])
+    left = frame.data.get("count", 1) - 1
+    frame.data["count"] = left
+    if left <= 0 or len(player.final_cards) <= 1:
+        pop(state, frame)
 
 
 def _discard_hand_options(state, frame):
@@ -480,6 +635,7 @@ def _discard_hand_apply(state, frame, option):
 register_choice("upgrade", _upgrade_options, _upgrade_apply)
 register_choice("upgrade_or_worker", _upgrade_or_worker_options, _upgrade_or_worker_apply)
 register_choice("conservation_tile", _tile_options, _tile_apply)
+register_choice("rep15_tile", _rep15_tile_options, _rep15_tile_apply)
 register_choice("take_card", _take_card_options, _take_card_apply)
 register_choice("clever", _clever_options, _clever_apply)
 register_choice("free_build", _free_build_options, _free_build_apply)

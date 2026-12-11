@@ -22,7 +22,11 @@ EXTRA_OPTIONS = []  # fn(state, frame) -> [Option]: options added to whatever de
 EXTRA_APPLY = {}  # option key[0] -> fn(state, frame, option): handled by step; the decision stays pending
 
 
-def new_game(n_players=2, seed=0, map_name="map0"):
+def _all_variant_cards():
+    return [(a, v) for a in T.ACTIONS for v in range(1, 5)]
+
+
+def new_game(n_players=2, seed=0, map_name="map0", marine_worlds=False, action_variants=None, draft_actions=True):
     rng = random.Random(seed)
     players = []
     for i in range(n_players):
@@ -32,14 +36,14 @@ def new_game(n_players=2, seed=0, map_name="map0"):
         for kind, size, cells in T.MAPS[map_name].get("prebuilt", []):  # Map A: kiosk and enclosure printed
             zoo.place(kind, size, cells)
         players.append(Player(idx=i, zoo=zoo, slots=["animals"] + others, appeal=i))
-    state = State(players=players, rng=rng, map_name=map_name)
+    state = State(players=players, rng=rng, map_name=map_name, marine_worlds=marine_worlds)
 
-    state.deck = cards.zoo_deck_ids()
+    state.deck = cards.zoo_deck_ids(marine_worlds=marine_worlds)
     rng.shuffle(state.deck)
     state.display = [state.deck.pop() for _ in range(T.DISPLAY_SIZE)]
-    state.final_deck = cards.ids_of("endgame")
+    state.final_deck = cards.ids_of("endgame", marine_worlds=marine_worlds)
     rng.shuffle(state.final_deck)
-    base = cards.ids_of("project", category="base")
+    base = cards.ids_of("project", category="base", marine_worlds=marine_worlds)
     rng.shuffle(base)
     state.base_projects = base[:T.BASE_PROJECTS[n_players]]
     state.base_project_deck = base[T.BASE_PROJECTS[n_players]:]
@@ -48,16 +52,61 @@ def new_game(n_players=2, seed=0, map_name="map0"):
         for position, cid in enumerate(state.base_projects, start=1):
             state.project_tokens[cid][position] = "blocked"
     state.partner_zoos_available = set(T.CONTINENTS)
-    state.universities_available = set(T.UNIVERSITIES)
-    tiles = sorted(T.BONUS_TILES)
-    rng.shuffle(tiles)
-    state.bonus_tiles = {T.CONSERVATION_TILE_SPACES[0]: tiles[:2], T.CONSERVATION_TILE_SPACES[1]: tiles[2:4]}
+    if marine_worlds:
+        state.special_universities_available = set(T.SPECIAL_UNIVERSITIES)
+        state.universities_available = set(T.UNIVERSITIES) | {"search_uni"}
+        tiles = sorted(T.MW_BONUS_TILES)
+        rng.shuffle(tiles)
+        state.bonus_tiles = {
+            T.CONSERVATION_TILE_SPACES[0]: tiles[:2],
+            T.CONSERVATION_TILE_SPACES[1]: tiles[2:4],
+            "rep15": [tiles[4]],
+        }
+    else:
+        state.universities_available = set(T.UNIVERSITIES)
+        tiles = sorted(T.BONUS_TILES)
+        rng.shuffle(tiles)
+        state.bonus_tiles = {T.CONSERVATION_TILE_SPACES[0]: tiles[:2], T.CONSERVATION_TILE_SPACES[1]: tiles[2:4]}
 
     push(state, "turn", 0)
     for player in reversed(players):
         player.final_cards = [state.final_deck.pop() for _ in range(2)]
         player.hand = [state.deck.pop() for _ in range(SETUP_DRAW)]
         push(state, "setup_keep", player.idx)
+
+    if marine_worlds:
+        if action_variants == "standard":
+            pass
+        elif isinstance(action_variants, list):
+            for pl, av in zip(players, action_variants):
+                pl.action_variants = dict(av)
+        elif isinstance(action_variants, dict):
+            if action_variants and all(isinstance(k, int) for k in action_variants):
+                for idx, av in action_variants.items():
+                    if 0 <= idx < n_players:
+                        players[idx].action_variants = dict(av)
+            else:
+                for pl in players:
+                    pl.action_variants = dict(action_variants)
+        elif draft_actions:
+            pool = _all_variant_cards()
+            rng.shuffle(pool)
+            packs = [pool[i * 3:(i + 1) * 3] for i in range(n_players)]
+            unused = pool[n_players * 3:]
+            push(state, "setup_action_draft", 0, phase=1, packs=packs,
+                 picked=[[] for _ in range(n_players)], unused=unused, pending=list(range(n_players)))
+        else:
+            pool = _all_variant_cards()
+            rng.shuffle(pool)
+            for pl in players:
+                chosen = {}
+                for card in list(pool):
+                    if card[0] not in chosen:
+                        chosen[card[0]] = card[1]
+                        pool.remove(card)
+                        if len(chosen) == 2:
+                            break
+                pl.action_variants = chosen
     return state
 
 
@@ -107,7 +156,22 @@ def step(state, option):
     return state
 
 
-def _settle(state):
+def step_fast(state, chosen, settle_turn_options=True):
+    """Apply an already-validated Option on an internal rollout clone (no log/ledger)."""
+    if state.over:
+        raise EngineError("the game is over")
+    frame = state.stack[-1]
+    state.cached_options = None
+    key = chosen.key
+    if key[0] in EXTRA_APPLY:
+        EXTRA_APPLY[key[0]](state, frame, chosen)
+    else:
+        CHOICES[frame.kind][1](state, frame, chosen)
+    _settle(state, settle_turn_options=settle_turn_options)
+    return state
+
+
+def _settle(state, settle_turn_options=True):
     while not state.over:
         if not state.stack:
             raise EngineError("empty stack while the game is running")
@@ -115,6 +179,9 @@ def _settle(state):
         if frame.kind in AUTOS:
             AUTOS[frame.kind](state, frame)
         elif frame.kind in CHOICES:
+            if not settle_turn_options and frame.kind == "turn":
+                state.cached_options = None
+                return
             options = CHOICES[frame.kind][0](state, frame)
             if not options:
                 raise EngineError(f"choice frame {frame.kind} has no options")
@@ -137,6 +204,67 @@ def _setup_apply(state, frame, option):
     keep = list(option.key[1:])
     state.discard.extend(c for c in player.hand if c not in keep)
     player.hand = keep
+
+
+def _draft_options(state, frame):
+    d = frame.data
+    p = frame.player
+    phase = d["phase"]
+    if phase in (1, 2):
+        pack = d["packs"][p]
+        return [Option(("draft", f"{a}:{v}"), f"Draft {a} variant {v}") for a, v in sorted(pack)]
+    pool = sorted(d["picked"][p])
+    pairs = [(c1, c2) for c1, c2 in combinations(pool, 2) if c1[0] != c2[0]]
+    return [Option(("keep_variants", f"{c1[0]}:{c1[1]}", f"{c2[0]}:{c2[1]}"),
+                   f"Keep {c1[0]} v{c1[1]} and {c2[0]} v{c2[1]}") for c1, c2 in pairs]
+
+
+def _draft_apply(state, frame, option):
+    d = frame.data
+    p = frame.player
+    phase = d["phase"]
+    if phase in (1, 2):
+        act, var = option.key[1].split(":")
+        card = (act, int(var))
+        d["packs"][p].remove(card)
+        d["picked"][p].append(card)
+        d["pending"].remove(p)
+        if d["pending"]:
+            frame.player = d["pending"][0]
+            return
+        # Pass remaining packs left: player i receives pack from (i - 1) % n.
+        n = state.n
+        d["packs"] = [d["packs"][(i - 1) % n] for i in range(n)]
+        if phase == 1:
+            d["phase"] = 2
+            d["pending"] = list(range(n))
+            frame.player = 0
+        else:
+            # Each player takes the last remaining card from their received pack.
+            for i in range(n):
+                d["picked"][i].append(d["packs"][i].pop())
+                cats = {c[0] for c in d["picked"][i]}
+                if len(cats) == 1:  # official rule: replace 1 if all 3 share the same action type
+                    same_cat = next(iter(cats))
+                    repl = next((u for u in d["unused"] if u[0] != same_cat), None)
+                    if repl is not None:
+                        d["unused"].remove(repl)
+                        d["picked"][i][-1] = repl
+            d["phase"] = 3
+            d["pending"] = list(range(n))
+            frame.player = 0
+        return
+    # Phase 3: keep 2 of different categories
+    av = {}
+    for tok in option.key[1:]:
+        act, var = tok.split(":")
+        av[act] = int(var)
+    state.players[p].action_variants = av
+    d["pending"].remove(p)
+    if d["pending"]:
+        frame.player = d["pending"][0]
+    else:
+        pop(state, frame)
 
 
 # ---- turn -------------------------------------------------------------------
@@ -263,7 +391,8 @@ def _extra_options(state, frame):
         if action not in ACTIONS:
             continue
         base = _card_strength(state, owner, action)
-        state.borrowed = (action, action in state.players[owner].upgraded) if owner != p else None
+        owner_p = state.players[owner]
+        state.borrowed = (action, action in owner_p.upgraded, owner_p.action_variants.get(action, 0)) if owner != p else None
         try:
             for x in range(state.players[p].xtokens + 1):
                 if base + x >= 1 and ACTIONS[action][0](state, p, base + x):
@@ -290,7 +419,8 @@ def _extra_apply(state, frame, option):
     # The outer turn has already moved its card; this action gets its own scratch context.
     state.turn = {"action": action, "after": [], "xtoken": False, "strength": strength, "outer": state.turn}
     if owner != p:
-        state.borrowed = (action, action in state.players[owner].upgraded)
+        owner_p = state.players[owner]
+        state.borrowed = (action, action in owner_p.upgraded, owner_p.action_variants.get(action, 0))
     push(state, "extra_end", p, phase=0, owner=owner)
     ACTIONS[action][1](state, p, strength)
 
@@ -349,11 +479,11 @@ def _break(state, frame):
             player.workers_out = {}
             player.action_tokens = {}
         state.partner_zoos_available = set(T.CONTINENTS)
-        state.universities_available = set(T.UNIVERSITIES)
+        state.universities_available = set(T.UNIVERSITIES) | (
+            {"search_uni"} if state.marine_worlds and state.special_universities_available else set()
+        )
         for index in (0, 1):
-            if state.display[index] is not None:
-                state.discard.append(state.display[index])
-                state.display[index] = None
+            E.discard_from_display(state, index)
         E.refill_display(state)
         note(state, frame.player, "break_reset")
         frame.data["order"] = [(frame.player + i) % state.n for i in range(state.n)]
@@ -394,6 +524,13 @@ def _final_scoring(state, frame):
         for card_id in player.zoo_cards + player.final_cards:
             if card_id in E.ENDGAME:
                 E.ENDGAME[card_id](state, p)
+    if E.ENDGAME_LAST:
+        appeals = [pl.appeal for pl in state.players]
+        for p in range(state.n):
+            player = state.players[p]
+            for card_id in player.zoo_cards + player.final_cards:
+                if card_id in E.ENDGAME_LAST:
+                    E.ENDGAME_LAST[card_id](state, p, appeals)
     state.scores = [player.victory_points for player in state.players]
     state.stack.clear()
     state.over = True
@@ -405,6 +542,56 @@ def winners(state):
     return [p.idx for p in state.players if (state.scores[p.idx], p.projects_supported) == best]
 
 
+def _saved_bonus_options(state, frame):
+    """Gray one-time-use bonus tiles (Marine Worlds): overtime and sponsor_money_saved."""
+    p = frame.player
+    if (not state.marine_worlds or p != state.current
+            or any(f.kind in ("break", "setup_keep", "setup_action_draft", "final_scoring") for f in state.stack)):
+        return []
+    player = state.players[p]
+    if not player.saved_bonuses:
+        return []
+    out = []
+    if "overtime" in player.saved_bonuses:
+        for task, cnt in sorted(player.workers_out.items()):
+            if cnt > 0:
+                out.append(Option(("use_overtime", task), f"Overtime tile: return 1 worker from {task}"))
+    if "sponsor_money_saved" in player.saved_bonuses and frame.kind == "turn":
+        from .actions import sponsors as SP
+        from . import sponsor_rules as SR
+        for cid in sorted(set(player.hand)):
+            if SP.can_play(state, p, cid) and player.money >= SR.sponsor_level(state, p, cid):
+                out.append(Option(("use_sponsor_tile", cid),
+                                  f"Sponsor tile: play {cards.card(cid)['name']} for {SR.sponsor_level(state, p, cid)} money"))
+    return out
+
+
+def _use_overtime_apply(state, frame, option):
+    player = state.players[frame.player]
+    player.saved_bonuses.remove("overtime")
+    task = option.key[1]
+    player.workers_out[task] -= 1
+    if player.workers_out[task] <= 0:
+        player.workers_out.pop(task, None)
+
+
+def _use_sponsor_tile_apply(state, frame, option):
+    from .actions import sponsors as SP
+    from . import sponsor_rules as SR
+    p = frame.player
+    player = state.players[p]
+    cid = option.key[1]
+    player.saved_bonuses.remove("sponsor_money_saved")
+    player.money -= SR.sponsor_level(state, p, cid)
+    player.hand.remove(cid)
+    SP.play_sponsor(state, p, cid)
+
+
+EXTRA_OPTIONS.append(_saved_bonus_options)
+EXTRA_APPLY["use_overtime"] = _use_overtime_apply
+EXTRA_APPLY["use_sponsor_tile"] = _use_sponsor_tile_apply
+
+register_choice("setup_action_draft", _draft_options, _draft_apply)
 register_choice("setup_keep", _setup_options, _setup_apply)
 register_choice("turn", _turn_options, _turn_apply)
 register_choice("multiplier_repeat", _repeat_options, _repeat_apply)

@@ -17,7 +17,7 @@ def terrain_cells(zoo, terrain):
 def connected_terrain(zoo, terrain):
     """(connected, unconnected) counts of water or rock spaces."""
     cells = terrain_cells(zoo, terrain)
-    connected = sum(next_to_building(zoo, c) for c in cells)
+    connected = sum(c in zoo.cell_owner or next_to_building(zoo, c) for c in cells)
     return connected, len(cells) - connected
 
 

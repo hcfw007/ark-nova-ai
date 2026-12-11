@@ -56,6 +56,11 @@ class Player:
     tucked: list = field(default_factory=list)  # cards placed under other cards (Pouch); out of play
     full_cover_scored: bool = False
     last_action: str | None = None  # action card (or "xtoken") used for the latest main action
+    action_variants: dict = field(default_factory=dict)  # action name -> Marine Worlds variant 1..4
+    saved_bonuses: list = field(default_factory=list)  # gray one-time-use bonus tiles (Marine Worlds)
+    extra_hand_limit: int = 0  # +1 from snap_hand_limit bonus tile
+    donations_made: int = 0  # donations made by this player (268 Conference on Europe)
+    supported_base_icons: set = field(default_factory=set)  # base project icons supported (013/014)
 
     def strength(self, action):
         return self.slots.index(action) + 1
@@ -66,7 +71,8 @@ class Player:
 
     @property
     def hand_limit(self):
-        return T.HAND_LIMIT_UNIVERSITY if "hand" in self.universities else T.HAND_LIMIT
+        base = T.HAND_LIMIT_UNIVERSITY if "hand" in self.universities else T.HAND_LIMIT
+        return base + self.extra_hand_limit
 
     @property
     def projects_supported(self):
@@ -97,7 +103,10 @@ class State:
     donations: int = 0
     partner_zoos_available: set = field(default_factory=set)
     universities_available: set = field(default_factory=set)
-    bonus_tiles: dict = field(default_factory=dict)  # conservation space -> [tile name]
+    special_universities_available: set = field(default_factory=set)  # Marine Worlds animal-icon universities
+    bonus_tiles: dict = field(default_factory=dict)  # conservation space / "rep15" -> [tile name]
+    marine_worlds: bool = False
+    display_marks: dict = field(default_factory=dict)  # card_id -> player_idx (Mark ability)
     final_card_discarded: bool = False
     end_by: int | None = None
     final_turns: int | None = None
