@@ -77,12 +77,28 @@ expansion and **3–4 player** games (while keeping the base 2-player game as th
   6 new + 6 revised final scoring cards, and all 20 asymmetric action variants (with initial draft).
 - **Bots & Benchmarks** (`arknova/bot.py`, `tools/compare_bots.py`): `play_game(..., marine_worlds=True)` and
   `python tools/compare_bots.py default default --players 3 --marine-worlds --seeds 6`.
-- **RL** (`arknova/rl/encode_multi.py`, `arknova/rl/env.py`): Version-4 fixed-width 2–4 player +
-  *Marine Worlds* observation encoder (`encode_multi`), selected automatically by
-  `SelfPlayEnv(..., n_players=3, marine_worlds=True)`. Base 2-player v3 encoding (`arknova/rl/encode.py`)
-  remains untouched for backward compatibility.
+- **RL** (`arknova/rl/encode_multi.py`, `arknova/rl/model_multi.py`, `arknova/rl/env.py`, `arknova/rl/advisor.py`):
+  Version-4 fixed-width 2–4 player + *Marine Worlds* encoder/network with per-seat GAE (`multi_seat_advantages`)
+  and zero-sum multi-player rank outcomes. Base 2-player v3 encoding (`arknova/rl/encode.py`) remains
+  untouched for backward compatibility.
 - **Play layer** (`arknova/play/`): `Game(..., n_players=3, marine_worlds=True)` and `/api/new` accept
-  `n_players` (`2..4`) and `marine_worlds` (`bool`).
+  `n_players` (`2..4`) and `marine_worlds` (`bool`), and automatically load Version-4 checkpoints.
+
+### 4-Player Marine Worlds Self-Play Training & Inference
+
+```bash
+# 1. Behavior Cloning warm-start from GreedyBot trajectories
+python tools/pretrain_bc_multi.py --out experiments/ppo/mw4p_bc --games 64 --players 4 --workers 6
+
+# 2. 4-player Marine Worlds self-play PPO (supports periodic --resume continuation)
+python tools/train_ppo_multi.py --out experiments/ppo/mw4p_gen1 --init experiments/ppo/mw4p_bc/model.pt \
+    --players 4 --marine-worlds --minutes 60 --workers 8
+python tools/train_ppo_multi.py --out experiments/ppo/mw4p_gen1 --resume --minutes 120 --workers 8
+
+# 3. Evaluate against 3 GreedyBots and score moves via local Advisor
+python tools/eval_multi.py experiments/ppo/mw4p_gen1/model.pt --games 16 --players 4 --marine-worlds
+python -m arknova.rl.advisor --checkpoint experiments/ppo/mw4p_gen1/model.pt --players 4 --marine-worlds
+```
 
 ## Tests
 
