@@ -3,12 +3,17 @@ import math
 
 import torch
 
-from . import encode as encode_v3, model as model_v3
+from . import encode as encode_v3, encode_multi, model as model_v3, model_multi
 from .env import SelfPlayEnv, _safe_step
 from .v1 import encode as encode_v1, model as model_v1
 from .v2 import encode as encode_v2, model as model_v2
 
-VERSIONS = {1: (encode_v1, model_v1), 2: (encode_v2, model_v2), 3: (encode_v3, model_v3)}
+VERSIONS = {
+    1: (encode_v1, model_v1),
+    2: (encode_v2, model_v2),
+    3: (encode_v3, model_v3),
+    4: (encode_multi, model_multi),
+}
 
 
 def load(checkpoint, device):

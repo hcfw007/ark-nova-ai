@@ -24,8 +24,33 @@ def lead(state, p):
     return (bot.track_value(state.players[p]) - best_other) * SHAPING_SCALE
 
 
+def seat_outcomes(state):
+    """Zero-sum terminal outcome in [-1, +1] for every seat (exact 0 sum even under ties).
+
+    For 2 players: +1 winner / -1 loser / 0 draw.
+    For 3-4 players: 0.75 * pairwise rank score + 0.25 * centered 1st-place win bonus
+    (unique winner always gets +1.0; 4p strict order gives [+1.0, +0.167, -0.333, -0.833]).
+    """
+    n = state.n
+    if not state.over:
+        return [0.0] * n
+    keys = [(pl.victory_points, pl.projects_supported) for pl in state.players]
+    pairwise = [
+        sum((1.0 if keys[s] > keys[q] else (-1.0 if keys[s] < keys[q] else 0.0))
+            for q in range(n) if q != s) / (n - 1)
+        for s in range(n)
+    ]
+    if n == 2:
+        return pairwise
+    winners = set(G.winners(state))
+    w_raw = [(1.0 / len(winners) if s in winners else 0.0) - 1.0 / n for s in range(n)]
+    w_tilde = [w * n / (n - 1) for w in w_raw]
+    return [0.75 * pairwise[s] + 0.25 * w_tilde[s] for s in range(n)]
+
+
 class SelfPlayEnv:
-    def __init__(self, seed, zero_final=False, maps=("map0",), n_players=2, marine_worlds=False):
+    def __init__(self, seed, zero_final=False, maps=("map0",), n_players=2, marine_worlds=False,
+                 per_seat_rewards=False):
         # zero_final: the shaping potential (the lead) counts as 0 once the game is over, so a game's
         # shaping rewards sum to minus the starting lead (about 0) and the return is the win/loss alone;
         # the shaping still rewards gaining the lead during the game (Ng, Harada & Russell 1999).
@@ -34,6 +59,7 @@ class SelfPlayEnv:
         self.map_name = self.maps[0]
         self.n_players = n_players
         self.marine_worlds = marine_worlds
+        self.per_seat_rewards = per_seat_rewards
         self.encoder = encode_multi if (n_players != 2 or marine_worlds) else encode
         self.aux_reward = 0.0
         self.seeds = random.Random(seed)
@@ -76,8 +102,34 @@ class SelfPlayEnv:
     def step(self, index, shaping=0.0):
         """Returns (reward for the player who decided, done, info). On done the next game has started.
         With shaping=None the reward comes in two parts, (win/loss, change in lead), each from the side of
-        the player who decided, so a caller can apply its own shaping weight (the league does, per agent)."""
+        the player who decided, so a caller can apply its own shaping weight (the league does, per agent).
+        With per_seat_rewards=True returns an array of shape [n_players] with every seat's step reward."""
         state, p = self.state, self.player
+        if self.per_seat_rewards:
+            before = [lead(state, s) for s in range(state.n)] if shaping else [0.0] * state.n
+            self.history.append(index)
+            self._count(self.options[index])
+            G.step(state, self.options[index])
+            self.decisions += 1
+            self._advance()
+            done = state.over or self.decisions >= MAX_DECISIONS
+            if shaping:
+                after = [0.0] * state.n if (done and self.zero_final) else [lead(state, s) for s in range(state.n)]
+                rewards = np.array([shaping * (after[s] - before[s]) for s in range(state.n)], dtype=np.float32)
+            else:
+                rewards = np.zeros(state.n, dtype=np.float32)
+            if done:
+                outcomes = seat_outcomes(state)
+                info = {"decisions": self.decisions, "finished": state.over,
+                        "scores": [pl.victory_points for pl in state.players],
+                        "outcomes": outcomes, "actions": self.actions}
+                rewards = rewards + np.asarray(outcomes, dtype=np.float32)
+                self.aux_reward = rewards
+                self.reset()
+                return rewards, True, info
+            self.aux_reward = rewards
+            return rewards, False, None
+
         parts = shaping is None
         before = lead(state, p) if (shaping or parts) else 0.0
         self.history.append(index)
@@ -96,8 +148,10 @@ class SelfPlayEnv:
             change = 0.0
         reward = 0.0 if parts else shaping * change
         if done:
+            outcomes = seat_outcomes(state)
             info = {"decisions": self.decisions, "finished": state.over,
-                    "scores": [pl.victory_points for pl in state.players], "actions": self.actions}
+                    "scores": [pl.victory_points for pl in state.players],
+                    "outcomes": outcomes, "actions": self.actions}
             if state.over:
                 winners = G.winners(state)
                 if len(winners) == 1:
@@ -127,17 +181,21 @@ def _safe_step(env, index, shaping):
                                   "n_players": env.n_players, "marine_worlds": env.marine_worlds,
                                   "choices": env.history}) + "\n")
         env.reset()
-        env.aux_reward = 0.0
-        return ((0.0, 0.0) if shaping is None else 0.0), True, {"decisions": 0, "finished": False,
-                                                                "scores": [0] * env.n_players, "crashed": True}
+        env.aux_reward = np.zeros(env.n_players, dtype=np.float32) if env.per_seat_rewards else 0.0
+        fallback = (np.zeros(env.n_players, dtype=np.float32) if env.per_seat_rewards
+                    else ((0.0, 0.0) if shaping is None else 0.0))
+        return fallback, True, {"decisions": 0, "finished": False,
+                                "scores": [0] * env.n_players,
+                                "outcomes": [0.0] * env.n_players, "crashed": True}
 
 
 def _worker(pipe, seed, n_envs, groups, lookahead=False, privileged=False, zero_final=False, aux=False,
-            maps=("map0",), n_players=2, marine_worlds=False):
+            maps=("map0",), n_players=2, marine_worlds=False, per_seat_rewards=False):
     """Steps its games on command. Games are split into `groups` that are stepped separately, so the
     main process can choose moves for one group while this process plays the other. Results go out
     through a sending thread, so stepping the next group does not wait for the main process to read."""
-    envs = [SelfPlayEnv(seed * 1000 + i, zero_final, maps, n_players=n_players, marine_worlds=marine_worlds)
+    envs = [SelfPlayEnv(seed * 1000 + i, zero_final, maps, n_players=n_players, marine_worlds=marine_worlds,
+                        per_seat_rewards=per_seat_rewards)
             for i in range(n_envs)]
     enc = encode_multi if (n_players != 2 or marine_worlds) else encode
     size = n_envs // groups
@@ -200,7 +258,7 @@ class VecEnv:
     caller can work on one group while the workers step another."""
 
     def __init__(self, workers, per_worker, seed=0, groups=1, lookahead=False, privileged=False, zero_final=False,
-                 aux=False, maps=("map0",), n_players=2, marine_worlds=False):
+                 aux=False, maps=("map0",), n_players=2, marine_worlds=False, per_seat_rewards=False):
         assert per_worker % groups == 0
         self.pipes, self.processes = [], []
         self.groups, self.share = groups, per_worker // groups
@@ -210,7 +268,7 @@ class VecEnv:
             ours, theirs = Pipe()
             process = Process(target=_worker,
                               args=(theirs, seed + i + 1, per_worker, groups, lookahead, privileged, zero_final, aux,
-                                    maps, n_players, marine_worlds),
+                                    maps, n_players, marine_worlds, per_seat_rewards),
                               daemon=True)
             process.start()
             self.pipes.append(ours)

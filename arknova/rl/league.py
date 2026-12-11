@@ -116,5 +116,62 @@ def choose_opponent(agent, candidates, results, rng, self_share):
     return candidates[rng.choices(range(len(candidates)), weights=weights)[0]]
 
 
+def multi_seat_advantages(rewards, values, dones, players, last_value, last_player, n_players, gamma, lam):
+    """Per-seat GAE for 2-4 player games without 2-player zero-sum sign flipping.
+
+    Args:
+        rewards: [T, N, n_players] per-seat rewards (potential shaping + terminal outcome on done).
+        values: [T, N] value estimate at each decision from players[t, i]'s perspective.
+        dones: [T, N] bool indicating episode termination on step t.
+        players: [T, N] int deciding seat index (0..n_players-1).
+        last_value: [N] value estimate for last_player[i] at step T (immediately after slice).
+        last_player: [N] int deciding seat index at step T.
+        n_players: int number of seats.
+        gamma, lam: discount and GAE lambda.
+
+    Returns:
+        (adv, valid): each of shape [T, N]. Decisions whose seat did not reach either its next
+        own decision or episode end before the slice cut-off have valid=False and adv=0.0.
+    """
+    steps, n = values.shape
+    acc_reward = np.zeros((steps, n), dtype=np.float32)
+    next_t = np.full((steps, n), -2, dtype=np.int32)  # -2: unclosed tail, -1: done, >=0: next own step, steps: last_value
+    for i in range(n):
+        open_t = [-1] * n_players
+        for t in range(steps):
+            p = int(players[t, i])
+            if open_t[p] >= 0:
+                next_t[open_t[p], i] = t
+            open_t[p] = t
+            for s in range(n_players):
+                if open_t[s] >= 0:
+                    acc_reward[open_t[s], i] += rewards[t, i, s]
+            if dones[t, i]:
+                for s in range(n_players):
+                    if open_t[s] >= 0:
+                        next_t[open_t[s], i] = -1
+                        open_t[s] = -1
+        lp = int(last_player[i])
+        if 0 <= lp < n_players and open_t[lp] >= 0:
+            next_t[open_t[lp], i] = steps
+
+    adv = np.zeros((steps, n), dtype=np.float32)
+    valid = np.zeros((steps, n), dtype=bool)
+    for t in range(steps - 1, -1, -1):
+        for i in range(n):
+            nt = int(next_t[t, i])
+            if nt == -1:
+                adv[t, i] = acc_reward[t, i] - values[t, i]
+                valid[t, i] = True
+            elif nt == steps:
+                adv[t, i] = acc_reward[t, i] + gamma * last_value[i] - values[t, i]
+                valid[t, i] = True
+            elif nt >= 0:
+                delta = acc_reward[t, i] + gamma * values[nt, i] - values[t, i]
+                adv[t, i] = delta + gamma * lam * adv[nt, i]
+                valid[t, i] = True
+    return adv, valid
+
+
 def new_rng(seed):
     return random.Random(seed)

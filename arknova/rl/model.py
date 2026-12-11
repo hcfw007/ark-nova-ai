@@ -35,16 +35,16 @@ class Net(nn.Module):
 
     def __init__(self, card_dim=64, word_dim=32, state_dim=256, option_dim=128, separate_value=False,
                  input_norm=False, small_policy_init=False, policy_layers=1, set_attention=0, attention_heads=4,
-                 privileged_value=False, aux_value=False, trunk_hidden=512):
+                 privileged_value=False, aux_value=False, trunk_hidden=512, encoder_mod=encode):
         super().__init__()
-        size = encode.sizes()
-        features = torch.from_numpy(encode.card_features())
+        size = encoder_mod.sizes()
+        features = torch.from_numpy(encoder_mod.card_features())
         self.register_buffer("card_features", features)
         self.card_id = nn.Embedding(size["cards"], card_dim, padding_idx=0)
         self.card_printed = nn.Linear(features.shape[1], card_dim)
         self.card_context = nn.Linear(size["set_extra"], card_dim)  # where the card lies: slots taken, playable
         self.word = nn.Embedding(size["words"], word_dim, padding_idx=0)
-        self.set_slices = [encode.SET_SLICES[name] for name, _ in encode.SETS]
+        self.set_slices = [encoder_mod.SET_SLICES[name] for name, _ in encoder_mod.SETS]
         kinds = torch.cat([torch.full((sl.stop - sl.start,), k) for k, sl in enumerate(self.set_slices)])
         self.register_buffer("slot_kind", kinds)
         self.set_kind = nn.Embedding(len(self.set_slices), card_dim)
@@ -64,10 +64,10 @@ class Net(nn.Module):
         if privileged_value:
             self.priv_kind = nn.Embedding(size["priv_sets"], card_dim)
             kinds = torch.cat([torch.full((sl.stop - sl.start,), k)
-                               for k, sl in enumerate(encode.PRIV_SLICES.values())])
+                               for k, sl in enumerate(encoder_mod.PRIV_SLICES.values())])
             self.register_buffer("priv_slot_kind", kinds)
             self.priv_position = nn.Linear(1, card_dim)
-            self.priv_slices = list(encode.PRIV_SLICES.values())
+            self.priv_slices = list(encoder_mod.PRIV_SLICES.values())
             priv_in = 2 * card_dim * len(self.priv_slices) + size["priv_scalars"]
             self.priv_norm = nn.LayerNorm(priv_in) if input_norm else None
         self.value_trunk = (nn.Sequential(_mlp(state_in + priv_in, trunk_hidden, state_dim), nn.ReLU())

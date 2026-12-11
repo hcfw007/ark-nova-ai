@@ -384,7 +384,18 @@ def new(req: NewGame, x_lang: str | None = Header(None), user: str = Depends(pla
     if req.map != "map0" and req.checkpoint and not _any_map(req.checkpoint):
         raise HTTPException(400, "this opponent only plays Map 0")
     if req.n_players > 2 or req.marine_worlds:
-        opp = HeuristicAI(req.checkpoint) if req.checkpoint in BUILTIN_OPPONENTS else HeuristicAI("greedy")
+        if req.checkpoint in BUILTIN_OPPONENTS:
+            opp = HeuristicAI(req.checkpoint)
+        else:
+            opp = None
+            try:
+                cand = _ai(req.checkpoint, req.map)
+                if isinstance(cand, LocalNet) and cand.version == 4:
+                    opp = cand
+            except HTTPException:
+                opp = None
+            if opp is None:
+                opp = HeuristicAI("greedy")
     else:
         opp = _ai(req.checkpoint, req.map)
     game = Game(opp, seed=req.seed, human=req.human, map_name=req.map,
@@ -473,6 +484,8 @@ def ai_analyse(req: Replay, user: str = Depends(current_user)):
         adviser = adviser.adviser
     if adviser is None:
         raise HTTPException(409, "no network here to analyse with")
+    if (req.n_players > 2 or req.marine_worlds) and getattr(adviser, "version", 3) != 4:
+        raise HTTPException(409, "a version-4 checkpoint is required to analyse 3-4p or Marine Worlds games")
     a = adviser.analyse_state(state, G.legal_options(state))
     return a.to_json()
 

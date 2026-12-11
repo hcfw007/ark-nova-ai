@@ -33,6 +33,7 @@ class LocalNet:
         from arknova.rl import match, model as model_v3  # noqa: PLC0415
         self.torch, self.model_v3, self.device = torch, model_v3, device
         self.net, self.encoder = match.load(checkpoint, device)
+        self.version = getattr(self.encoder, "VERSION", 3)
         self.name = Path(checkpoint).stem
         self.checkpoint = Path(checkpoint).name
 
@@ -108,7 +109,10 @@ class RemoteAI:
         self.name = name
 
     def analyse(self, game):
-        body = json.dumps({"seed": game.seed, "map": game.map_name, "moves": game.moves}).encode()
+        body = json.dumps({
+            "seed": game.seed, "map": game.map_name, "moves": game.moves,
+            "n_players": game.n_players, "marine_worlds": game.marine_worlds,
+        }).encode()
         req = urllib.request.Request(self.url, data=body, headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=120) as r:
             d = json.load(r)
